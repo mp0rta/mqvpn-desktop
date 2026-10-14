@@ -58,7 +58,7 @@ reconnect banner); three observable `ConnPhase`s + presentation note;
 traceability table (§10); helper stdin-EOF lifetime for Phase A.
 </details>
 
-This document is the contract between the React frontend (`src/`) and the Rust
+This document is the contract between the Svelte frontend (`src/`) and the Rust
 backend (`src-tauri/`) of mqvpn-desktop. The frontend never talks to the mqvpn
 process directly; everything crosses this boundary.
 
