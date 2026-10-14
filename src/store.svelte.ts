@@ -115,8 +115,9 @@ export const prefs = $state<{ themeOverride: 'light' | 'dark' | null; systemDark
   systemDark: mq.matches,
 });
 
-// App-lifetime singletons: no teardown, they die with the window.
-mq.addEventListener('change', (e) => (prefs.systemDark = e.matches));
+// App-lifetime singletons: they die with the window (dev HMR teardown at the bottom).
+const onSchemeChange = (e: MediaQueryListEvent) => (prefs.systemDark = e.matches);
+mq.addEventListener('change', onSchemeChange);
 
 export function currentTheme(): 'light' | 'dark' {
   return prefs.themeOverride ?? (prefs.systemDark ? 'dark' : 'light');
@@ -132,7 +133,7 @@ export function persistSnapshot(): string {
 }
 
 // Traffic simulation tick — 500ms, mirrors the mock's state machine.
-setInterval(() => {
+const tick = setInterval(() => {
   if (app.conn !== 'on') return;
   const useDown = app.paths.some(
     (p) => p.role === 'use' && (!p.avail || (p.id === 'wifi' && app.wifiDown)),
@@ -225,7 +226,7 @@ export function setSettings(patch: Partial<Settings>) {
 }
 
 export function setSched(sched: Scheduler) {
-  app.settings.sched = sched;
+  app.settings = { ...app.settings, sched };
 }
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);
@@ -241,4 +242,15 @@ export function finishSetup() {
 export function rerunSetup() {
   app.setupDone = false;
   app.obStep = 0;
+}
+
+// Dev HMR: dispose only fires on an accepted module, so self-accept to stop the old
+// instance's tick/listener/timers, then invalidate so the importers pick up the new store.
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    clearInterval(tick);
+    mq.removeEventListener('change', onSchemeChange);
+    clearTm();
+  });
+  import.meta.hot.accept(() => import.meta.hot?.invalidate());
 }
