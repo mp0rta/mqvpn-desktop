@@ -1,6 +1,6 @@
 # mqvpn-desktop
 
-Cross-platform desktop GUI client for [mqvpn](https://github.com/mp0rta/mqvpn) (MASQUE over Multipath QUIC), built with **Tauri v2 + React + TypeScript (Vite)**.
+Cross-platform desktop GUI client for [mqvpn](https://github.com/mp0rta/mqvpn) (MASQUE over Multipath QUIC), built with **Tauri v2 + Svelte 5 + TypeScript (Vite)**.
 
 Current status: **M1 — UI mock**. All five screens (Setup assistant, Home, Paths, Stats, Settings) with light/dark themes, driven by a dummy state machine that demos the connect sequence and Wi‑Fi failover. No real VPN traffic yet.
 
@@ -12,7 +12,7 @@ Design source: `design-mock/design_handoff_mqvpn_gui/` (hi-fi HTML mock, spec RE
 npm install
 npm run tauri dev    # run the desktop app (384×700 fixed window)
 npm run dev          # frontend only, in a browser at :5173
-npm run build        # type-check + production frontend build
+npm run build        # svelte-check + production frontend build
 npm run tauri build  # package the app
 ```
 
@@ -30,11 +30,11 @@ The "Demo: simulate a Wi‑Fi drop" button on the Paths screen is also dev-build
 
 ## Structure
 
-- `src/` — React frontend
-  - `store.tsx` — app state machine (mirror of the mock; M2 replaces the simulation with Tauri events `conn-state` / `path-update` / `stats-tick`)
-  - `derive.ts` — presentation logic (path status, chart geometry)
-  - `screens/` — Setup, Home, Paths, Stats, Settings
-  - `components.tsx`, `icons.tsx`, `theme.css` — shared UI + design tokens
+- `src/` — Svelte 5 frontend (runes)
+  - `store.svelte.ts` — app state machine (mirror of the mock; M2 replaces the simulation with Tauri events `conn-state` / `path-update` / `stats-tick`)
+  - `derive.ts` — presentation logic (path status, chart geometry, formatting)
+  - `App.svelte`, `screens/` — app shell; Setup, Home, Paths, Stats, Settings
+  - `components/`, `icons.ts`, `theme.css` — shared UI + design tokens
 - `src-tauri/` — Rust backend (M1: window shell only; fixed 384×700, not resizable)
 
 ## Roadmap
