@@ -1,5 +1,4 @@
 import type { AppState, Path, PathKind } from './types';
-import { fmtEl, fmtRate } from './store';
 
 // Presentation logic lifted from the mock's renderVals().
 
@@ -135,4 +134,27 @@ export function chartView(s: AppState): ChartView {
     dlArea: `0,${CHART_H} ${dlPts} ${px(Math.max(0, s.dl.length - 1)).toFixed(1)},${CHART_H}`,
     yMaxLabel: `${Math.round(maxV)} Mbps max`,
   };
+}
+
+// ---- formatting helpers (verbatim behavior from the mock) ----
+
+export function fmtEl(sec: number): string {
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return h ? `${h}:${p(m)}:${p(ss)}` : `${p(m)}:${p(ss)}`;
+}
+
+export function fmtMB(mb: number): string {
+  return mb < 1000 ? `${mb.toFixed(0)} MB` : `${(mb / 1000).toFixed(2)} GB`;
+}
+
+export function fmtRate(v: number): string {
+  return v < 0.5 ? '—' : `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} Mbps`;
+}
+
+export function fmtMbps(v: number): string {
+  return v >= 100 ? v.toFixed(0) : v.toFixed(1);
 }
