@@ -21,6 +21,20 @@ pub fn check_config(meta: &std::fs::Metadata, pkexec_uid: u32) -> Result<(), &'s
     Ok(())
 }
 
+/// Opens and validates the same inode (fstat on the fd), so a path swap after the check can't matter.
+/// O_NONBLOCK keeps a FIFO open from hanging; it then fails the regular-file check.
+pub fn open_config(path: &std::path::Path, pkexec_uid: u32) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|e| format!("cannot open config: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("cannot stat config: {e}"))?;
+    check_config(&meta, pkexec_uid)?;
+    Ok(file)
+}
+
 pub fn stale_rule_deletes(iptables_s: &str, alive: impl Fn(i32) -> bool) -> Vec<Vec<String>> {
     iptables_s
         .lines()
@@ -145,6 +159,47 @@ mod tests {
         assert!(check_config(&meta(&l), uid()).is_err());
         assert!(check_config(&meta(&dir), uid()).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn tmpdir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mqvpn-helper-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn private_file(d: &std::path::Path) -> std::path::PathBuf {
+        let f = d.join("c.conf");
+        std::fs::write(&f, "x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        f
+    }
+
+    #[test]
+    fn open_config_refuses_symlink() {
+        let d = tmpdir("sym");
+        let f = private_file(&d);
+        let l = d.join("link");
+        symlink(&f, &l).unwrap();
+        assert!(open_config(&l, uid()).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn open_config_accepts_private_file() {
+        let d = tmpdir("ok");
+        let f = private_file(&d);
+        assert!(open_config(&f, uid()).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn open_config_refuses_fifo() {
+        let d = tmpdir("fifo");
+        let p = d.join("fifo");
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(open_config(&p, uid()).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
