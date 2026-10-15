@@ -1,4 +1,5 @@
 use mqvpn_desktop_helper::*;
+use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -26,19 +27,23 @@ fn main() {
     if !Path::new(cfg).is_absolute() {
         refuse("config path must be absolute");
     }
-    match std::fs::symlink_metadata(cfg) {
-        Ok(m) => check_config(&m, uid).unwrap_or_else(|e| refuse(e)),
-        Err(_) => refuse("cannot stat config"),
-    }
+    let file = open_config(Path::new(cfg), uid).unwrap_or_else(|e| refuse(&e));
+    let fd = file.as_raw_fd();
 
     sweep(pid_alive);
 
     let mqvpn = std::env::current_exe().unwrap_or_else(|_| std::process::exit(EXIT_EXEC_FAILED)).with_file_name("mqvpn");
     let mut cmd = Command::new(mqvpn);
-    cmd.args(["--config", cfg]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
-    // Safety: prctl is async-signal-safe; mqvpn dies if the helper is SIGKILLed.
+    cmd.args(["--config", "/dev/fd/3"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
+    // Safety: prctl/dup2/fcntl are async-signal-safe; mqvpn dies if the helper is SIGKILLed.
+    // mqvpn reads the already-validated fd, never re-opening the user-controlled path.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
+            if fd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0); // dup2(3,3) would keep CLOEXEC
+            } else if libc::dup2(fd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
             Ok(())
         });
