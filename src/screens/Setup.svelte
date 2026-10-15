@@ -115,7 +115,7 @@
           style:opacity={p.opacity}
         >
           <div style="display: flex; align-items: center; gap: 10px">
-            {@html pathIcon(p.id, 20, p.color)}
+            {@html pathIcon(p.kind, 20, p.color)}
             <div style="flex: 1; min-width: 0">
               <div style="font-size: 13px; font-weight: 600; color: var(--text)">{p.name}</div>
               <div style="font-size: 11px; color: var(--t2)">{p.sub}</div>

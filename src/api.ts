@@ -1,0 +1,69 @@
+// Contract types from docs/ipc/gui-backend-api.md §3/§5/§7 (shapes verbatim).
+// Scheduler is narrowed to what the GUI exposes; the backend also accepts 'backup_fec'.
+
+export type ConnState = 'off' | 'connecting' | 'on' | 'reconnecting' | 'error';
+export type ConnPhase = 'contacting' | 'authenticating' | 'tunnelSetup';
+export type PathRole = 'use' | 'backup' | 'off';
+export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed';
+export type IfKind = 'wifi' | 'cellular' | 'ethernet' | 'other';
+export type Scheduler = 'wlb' | 'minrtt';
+
+export interface NetInterface {
+  ifname: string;
+  kind: IfKind;
+  displayName: string;
+  networkName: string | null;
+  up: boolean;
+}
+
+export interface PathSnapshot {
+  ifname: string;
+  role: PathRole;
+  status: PathStatus | null;
+}
+
+export interface StatsTick {
+  epochMs: number;
+  dlMbps: number;
+  ulMbps: number;
+  perPath: { ifname: string; dlMbps: number; ulMbps: number }[];
+  totalRxBytes: number;
+  totalTxBytes: number;
+  latencyMs: number | null;
+  lossPct: number | null;
+}
+
+export type ErrorCode =
+  | 'invalid-settings'
+  | 'elevation-denied'
+  | 'spawn-failed'
+  | 'unreachable'
+  | 'tls-failed'
+  | 'auth-failed'
+  | 'protocol'
+  | 'engine'
+  | 'ipc-lost'
+  | 'config-io';
+
+export interface ApiError {
+  code: ErrorCode;
+  message: string;
+  detail?: string;
+}
+
+export interface ConnStateEvent {
+  conn: ConnState;
+  phase: ConnPhase | null;
+  connectedAtMs: number | null;
+  error?: ApiError;
+}
+
+export interface PathUpdateEvent {
+  paths: PathSnapshot[];
+  interfaces: NetInterface[];
+}
+
+export interface ReconnectPendingEvent {
+  delaySec: number;
+  attempt: number;
+}

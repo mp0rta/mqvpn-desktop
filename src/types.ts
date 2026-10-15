@@ -1,17 +1,24 @@
-export type ConnState = 'off' | 'connecting' | 'on';
+import type { ConnState, PathStatus, Scheduler } from './api';
+
+export type { ConnState, PathStatus, Scheduler };
 export type Role = 'use' | 'backup' | 'off';
 export type Screen = 'home' | 'paths' | 'stats' | 'settings';
-export type Scheduler = 'wlb' | 'minrtt' | 'backup_fec';
 export type BannerKind = 'warn' | 'ok' | 'error';
 export type PathKind = 'wifi' | 'cell' | 'eth';
 
 export interface Path {
-  id: PathKind;
+  /** Interface name (join key), e.g. en0. */
+  id: string;
+  kind: PathKind;
   name: string;
   dev: string;
   net: string;
   role: Role;
   avail: boolean;
+  /** Engine path status; null when no session path exists. */
+  status: PathStatus | null;
+  /** Was ok (active) at some point this session — gates the degraded rule. */
+  wasActive: boolean;
   /** Nominal capacity in Mbps driving the demo traffic simulation. */
   base: number;
   rate: number;
@@ -27,10 +34,10 @@ export interface Settings {
   authKey: string;
   insecure: boolean;
   killSwitch: boolean;
-  autoRe: boolean;
+  autoReconnect: boolean;
   dnsOn: boolean;
   dns: string;
-  sched: Scheduler;
+  scheduler: Scheduler;
   ipv6: boolean;
 }
 
@@ -47,7 +54,9 @@ export interface AppState {
   ul: number[];
   totDl: number;
   totUl: number;
-  latency: number;
+  latency: number | null;
+  loss: number | null;
+  mqvpnVersion: string | null;
   paths: Path[];
   settings: Settings;
   keyShown: boolean;
