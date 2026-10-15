@@ -1,0 +1,201 @@
+#![allow(dead_code)]
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnState { Off, Connecting, On, Reconnecting, Error }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnPhase { Contacting, Authenticating, TunnelSetup }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PathRole { Use, Backup, Off }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum PathStatus { Pending, Active, Degraded, Standby, Closed }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum IfKind { Wifi, Cellular, Ethernet, Other }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Scheduler {
+    #[serde(alias = "backup_fec")]
+    Wlb,
+    Minrtt,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetInterface {
+    pub ifname: String,
+    pub kind: IfKind,
+    pub display_name: String,
+    pub network_name: Option<String>,
+    pub up: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PathSnapshot {
+    pub ifname: String,
+    pub role: PathRole,
+    pub status: Option<PathStatus>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PerPath {
+    pub ifname: String,
+    pub dl_mbps: f64,
+    pub ul_mbps: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatsTick {
+    pub epoch_ms: i64,
+    pub dl_mbps: f64,
+    pub ul_mbps: f64,
+    pub per_path: Vec<PerPath>,
+    pub total_rx_bytes: u64,
+    pub total_tx_bytes: u64,
+    pub latency_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub server_addr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_key: Option<String>,
+    pub insecure: bool,
+    pub kill_switch: bool,
+    pub auto_reconnect: bool,
+    pub dns_on: bool,
+    pub dns: String,
+    pub scheduler: Scheduler,
+    pub ipv6: bool,
+    pub path_roles: BTreeMap<String, PathRole>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            server_addr: String::new(),
+            auth_key: None,
+            insecure: false,
+            kill_switch: true,
+            auto_reconnect: true,
+            dns_on: true,
+            dns: "1.1.1.1".into(),
+            scheduler: Scheduler::Wlb,
+            ipv6: true,
+            path_roles: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendInfo {
+    pub mqvpn_version: Option<String>,
+    pub ipc: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub conn: ConnState,
+    pub phase: Option<ConnPhase>,
+    pub connected_at_ms: Option<i64>,
+    pub interfaces: Vec<NetInterface>,
+    pub paths: Vec<PathSnapshot>,
+    pub settings: AppSettings,
+    pub backend: BackendInfo,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnStatePayload {
+    pub conn: ConnState,
+    pub phase: Option<ConnPhase>,
+    pub connected_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<ApiError>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PathUpdatePayload {
+    pub paths: Vec<PathSnapshot>,
+    pub interfaces: Vec<NetInterface>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconnectPayload {
+    pub delay_sec: u32,
+    pub attempt: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorCode {
+    InvalidSettings,
+    ElevationDenied,
+    SpawnFailed,
+    Unreachable,
+    TlsFailed,
+    AuthFailed,
+    Protocol,
+    Engine,
+    IpcLost,
+    ConfigIo,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ApiError {
+    pub code: ErrorCode,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl ApiError {
+    pub fn new(code: ErrorCode, detail: Option<String>) -> Self {
+        use ErrorCode::*;
+        let message = match code {
+            InvalidSettings => "Server address and access key are required.",
+            ElevationDenied => "mqvpn needs administrator access to create the tunnel.",
+            SpawnFailed => "Couldn't start the VPN engine.",
+            Unreachable => "Can't reach the server. Check the address and your connection.",
+            TlsFailed => "The server's identity couldn't be verified.",
+            AuthFailed => "The access key was rejected. Check it with your server admin.",
+            Protocol => "The server doesn't support this version of mqvpn.",
+            Engine => "The VPN engine hit an internal error.",
+            IpcLost => "Lost contact with the VPN engine.",
+            ConfigIo => "Couldn't save settings.",
+        };
+        Self { code, message: message.into(), detail }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn wire_shapes() {
+        let e = ApiError::new(ErrorCode::AuthFailed, None);
+        assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::json!({"code":"auth-failed","message":"The access key was rejected. Check it with your server admin."}));
+        assert_eq!(serde_json::to_value(ConnPhase::TunnelSetup).unwrap(), "tunnelSetup");
+        let s: AppSettings = serde_json::from_str(r#"{"scheduler":"backup_fec"}"#).unwrap();
+        assert_eq!(s.scheduler, Scheduler::Wlb);
+        assert!(serde_json::to_value(&AppSettings::default()).unwrap().get("authKey").is_none());
+    }
+}

@@ -1,5 +1,8 @@
 // M1: UI mock only. M2 adds the mqvpn CLI sidecar (config generation, elevated
 // spawn, stdout parsing -> `conn-state` / `path-update` / `stats-tick` events).
+mod logline;
+mod model;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
