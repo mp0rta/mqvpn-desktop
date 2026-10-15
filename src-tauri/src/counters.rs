@@ -1,9 +1,10 @@
-#![allow(dead_code)]
 use crate::model::{PerPath, StatsTick};
 use std::collections::HashMap;
 
+type Counters = HashMap<String, (u64, u64)>;
+
 /// `iface -> (rx_bytes, tx_bytes)`; lines without `name:` + numeric fields (headers) are skipped.
-pub fn parse_proc_net_dev(s: &str) -> HashMap<String, (u64, u64)> {
+pub fn parse_proc_net_dev(s: &str) -> Counters {
     s.lines()
         .filter_map(|l| {
             let (name, rest) = l.split_once(':')?;
@@ -15,14 +16,14 @@ pub fn parse_proc_net_dev(s: &str) -> HashMap<String, (u64, u64)> {
 
 pub struct RateMeter {
     tun: String,
-    last: Option<(i64, HashMap<String, (u64, u64)>)>,
+    last: Option<(i64, Counters)>,
 }
 
 impl RateMeter {
     pub fn new(tun: &str) -> Self { Self { tun: tun.into(), last: None } }
     pub fn reset(&mut self) { self.last = None; }
 
-    pub fn sample(&mut self, now_ms: i64, c: &HashMap<String, (u64, u64)>, members: &[String]) -> Option<StatsTick> {
+    pub fn sample(&mut self, now_ms: i64, c: &Counters, members: &[String]) -> Option<StatsTick> {
         let cur = |k: &str| c.get(k).copied().unwrap_or((0, 0));
         let prev = self.last.replace((now_ms, c.clone()));
         let (t0, p) = prev?;

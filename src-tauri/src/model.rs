@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -196,6 +195,6 @@ mod tests {
         assert_eq!(serde_json::to_value(ConnPhase::TunnelSetup).unwrap(), "tunnelSetup");
         let s: AppSettings = serde_json::from_str(r#"{"scheduler":"backup_fec"}"#).unwrap();
         assert_eq!(s.scheduler, Scheduler::Wlb);
-        assert!(serde_json::to_value(&AppSettings::default()).unwrap().get("authKey").is_none());
+        assert!(serde_json::to_value(AppSettings::default()).unwrap().get("authKey").is_none());
     }
 }

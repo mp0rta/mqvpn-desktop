@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::model::{ConnPhase, ConnState, ErrorCode, PathStatus};
 
 #[derive(Clone, Debug, PartialEq)]

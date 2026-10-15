@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::model::*;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
