@@ -142,18 +142,26 @@ export function persistSnapshot(): string {
 let timers: ReturnType<typeof setTimeout>[] = [];
 
 function clearTm() {
+  clearTimeout(bannerTimer);
   timers.forEach(clearTimeout);
   timers = [];
 }
 
 // Single entry point for path changes (the real backend feeds this too): derives the
 // failover banner from the transition, then publishes the new paths.
+let bannerTimer: ReturnType<typeof setTimeout> | undefined;
+
 export function applyPaths(next: Path[]) {
   const b = failoverBanner(app.paths, next);
   if (b !== undefined) {
+    clearTimeout(bannerTimer);
     app.banner = b;
     if (b?.kind === 'ok') {
-      timers.push(setTimeout(() => (app.banner = null), 3500));
+      // compare against the proxied object so only this banner is dismissed
+      const shown = app.banner;
+      bannerTimer = setTimeout(() => {
+        if (app.banner === shown) app.banner = null;
+      }, 3500);
     }
   }
   app.paths = next;

@@ -41,3 +41,15 @@ test('no remaining path → null; no change → undefined', () => {
   assert.equal(failoverBanner([a, b], [lost(a), lost(b)]), null);
   assert.equal(failoverBanner([a, b], [a, b]), undefined);
 });
+test('fresh connect raises no banner', () => {
+  const a = mk({ id: 'a' });
+  const b = mk({ id: 'b' });
+  const up = (p: Path) => ({ ...p, status: 'active' as const, wasActive: true });
+  assert.equal(failoverBanner([a, b], [up(a), up(b)]), undefined);
+});
+test('plural back copy', () => {
+  const a = mk({ id: 'a', name: 'Wi-Fi', status: 'active', wasActive: true });
+  const b = mk({ id: 'b', name: 'Cellular', status: 'active', wasActive: true });
+  const down = (p: Path) => ({ ...p, avail: false });
+  assert.equal(failoverBanner([down(a), down(b)], [a, b])?.text, 'Wi-Fi and Cellular are back — sharing traffic across both connections again.');
+});
