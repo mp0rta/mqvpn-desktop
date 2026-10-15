@@ -67,3 +67,26 @@ export interface ReconnectPendingEvent {
   delaySec: number;
   attempt: number;
 }
+
+export interface AppSettings {
+  serverAddr: string;
+  authKey?: string; // only present in get_settings responses
+  insecure: boolean;
+  killSwitch: boolean;
+  autoReconnect: boolean;
+  dnsOn: boolean;
+  dns: string;
+  scheduler: Scheduler;
+  ipv6: boolean;
+  pathRoles: Record<string, PathRole>;
+}
+
+export interface Snapshot {
+  conn: ConnState;
+  phase: ConnPhase | null;
+  connectedAtMs: number | null;
+  interfaces: NetInterface[];
+  paths: PathSnapshot[];
+  settings: AppSettings;
+  backend: { mqvpnVersion: string | null; ipc: 'sidecar-log' | 'control-socket' | null };
+}

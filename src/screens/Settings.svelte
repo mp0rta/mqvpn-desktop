@@ -29,12 +29,16 @@
   </div>
 {/snippet}
 
-{#snippet radio(sched: Scheduler, label: string, dim: string)}
-  {@const selected = s.scheduler === sched}
+<!-- sched null = not offered yet: greyed row with a "Coming soon" tag -->
+{#snippet radio(sched: Scheduler | null, label: string, dim: string)}
+  {@const selected = sched !== null && s.scheduler === sched}
   <button
     class="btn-text"
-    onclick={() => setSched(sched)}
+    disabled={sched === null}
+    onclick={() => sched && setSched(sched)}
     style="display: flex; align-items: flex-start; gap: 10px; padding: 2px 0; text-align: left"
+    style:opacity={sched === null ? 0.5 : undefined}
+    style:cursor={sched === null ? 'default' : undefined}
   >
     <span
       style="width: 16px; height: 16px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px"
@@ -46,7 +50,10 @@
       ></span>
     </span>
     <span style="font-size: 12.5px; color: var(--text); line-height: 1.4"
-      >{label} <span style="color: var(--t2)">{dim}</span></span
+      >{label} <span style="color: var(--t2)">{dim}</span>{#if sched === null}{' '}<span
+          style="font-size: 10px; color: var(--t2); background: var(--fill); border-radius: 4px; padding: 1px 5px"
+          >Coming soon</span
+        >{/if}</span
     >
   </button>
 {/snippet}
@@ -133,8 +140,9 @@
       <div class="card" style="padding: 4px 14px">
         <div style="display: flex; flex-direction: column; gap: 8px; padding: 11px 0; border-bottom: 1px solid var(--sep)">
           <div style="font-size: 13px; color: var(--text)">How traffic is split</div>
-          {@render radio('wlb', 'Balanced', '(recommended) — by each connection’s capacity')}
-          {@render radio('minrtt', 'Lowest delay', '— always pick the fastest-responding path')}
+          {@render radio('wlb', 'Throughput', '(recommended) — by each connection’s capacity')}
+          {@render radio('minrtt', 'Low latency', '— always pick the fastest-responding path')}
+          {@render radio(null, 'Redundant', '— sends uploads on every connection at once')}
         </div>
         {@render toggleRow('IPv6 inside the tunnel', null, s.ipv6, () => setSettings({ ipv6: !s.ipv6 }), true)}
       </div>
@@ -149,6 +157,6 @@
     Run setup assistant again
   </button>
   <div style="font-size: 10.5px; color: var(--t2); text-align: center; padding-bottom: 6px">
-    mqvpn 0.17.0 · MASQUE over Multipath QUIC
+    mqvpn {app.mqvpnVersion ?? '—'} · MASQUE over Multipath QUIC
   </div>
 </div>

@@ -1,8 +1,12 @@
+import { isTauri } from '@tauri-apps/api/core';
+import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, Snapshot } from './api';
+import { cmd, start, toPaths, type BackendEvent } from './backend';
 import { failoverBanner } from './derive';
-import type { AppState, Path, Role, Scheduler, Screen, Settings } from './types';
+import type { AppState, Banner, Path, Role, Scheduler, Screen, Settings } from './types';
 
-// M1 mock: the tick/connect/failover simulation below stands in for the Rust
-// backend events (`conn-state`, `path-update`, `stats-tick`) planned for M2.
+// Inside Tauri the backend events drive the state; in a plain browser the mock
+// tick/connect/failover simulation below stands in for them.
+export const REAL = isTauri();
 
 const CONNECT_STEPS = [
   'Contacting server…',
@@ -23,15 +27,19 @@ const DEFAULT_SETTINGS: Settings = {
   ipv6: true,
 };
 
+// Real mode shows blanks until get_settings answers; the mock's demo values never leak in.
+const INITIAL_SETTINGS: Settings = REAL ? { ...DEFAULT_SETTINGS, serverAddr: '', authKey: '' } : DEFAULT_SETTINGS;
+
 export const STORAGE_KEY = 'mqvpn.mock.v1';
 
+// Real mode persists only theme/setupDone: settings (incl. the key) live in the backend store.
 interface Persisted {
   theme: 'light' | 'dark' | null;
   setupDone: boolean;
-  settings: Settings;
+  settings?: Settings;
 }
 
-function loadPersisted(): Persisted {
+function loadPersisted(): Required<Persisted> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -39,13 +47,13 @@ function loadPersisted(): Persisted {
       return {
         theme: p.theme ?? null,
         setupDone: p.setupDone ?? false,
-        settings: { ...DEFAULT_SETTINGS, ...p.settings },
+        settings: REAL ? INITIAL_SETTINGS : { ...DEFAULT_SETTINGS, ...p.settings },
       };
     }
   } catch {
     /* corrupted storage falls back to defaults */
   }
-  return { theme: null, setupDone: false, settings: DEFAULT_SETTINGS };
+  return { theme: null, setupDone: false, settings: INITIAL_SETTINGS };
 }
 
 // Dev-only URL presets for screenshots/manual testing, mirroring the mock's
@@ -63,8 +71,9 @@ function applyDevPreset(s: AppState): AppState {
   if (DEV_Q.get('setup') === 'done') s = { ...s, setupDone: true };
   const ob = Number(DEV_Q.get('ob'));
   if (ob === 1 || ob === 2) s = { ...s, setupDone: false, obStep: ob };
-  if (DEV_Q.get('conn') === 'on') s = { ...s, conn: 'on' };
   if (DEV_Q.get('adv') === '1') s = { ...s, advOpen: true };
+  if (REAL) return s; // presets below fake backend state
+  if (DEV_Q.get('conn') === 'on') s = { ...s, conn: 'on' };
   if (DEV_Q.get('drop') === '1' && s.conn === 'on') {
     s = {
       ...s,
@@ -82,7 +91,7 @@ function applyDevPreset(s: AppState): AppState {
   return s;
 }
 
-function initialState(p: Persisted): AppState {
+function initialState(p: Required<Persisted>): AppState {
   return applyDevPreset({
     screen: 'home',
     setupDone: p.setupDone,
@@ -96,10 +105,10 @@ function initialState(p: Persisted): AppState {
     ul: [],
     totDl: 0,
     totUl: 0,
-    latency: 24,
-    loss: null,
-    mqvpnVersion: null,
-    paths: [
+    latency: REAL ? null : 24,
+    loss: REAL ? null : 0,
+    mqvpnVersion: REAL ? null : '0.17.0',
+    paths: REAL ? [] : [
       { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'HomeNet-5G', role: 'use', avail: true, status: null, wasActive: false, base: 96, rate: 0 },
       { id: 'pdp0', kind: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'use', avail: true, status: null, wasActive: false, base: 44, rate: 0 },
       { id: 'en1', kind: 'eth', name: 'Ethernet', dev: 'en1', net: 'No cable', role: 'off', avail: false, status: null, wasActive: false, base: 0, rate: 0 },
@@ -135,40 +144,45 @@ export function toggleTheme() {
 }
 
 export function persistSnapshot(): string {
-  const p: Persisted = { theme: prefs.themeOverride, setupDone: app.setupDone, settings: app.settings };
+  const p: Persisted = { theme: prefs.themeOverride, setupDone: app.setupDone };
+  if (!REAL) p.settings = app.settings;
   return JSON.stringify(p);
 }
 
 let timers: ReturnType<typeof setTimeout>[] = [];
 
 function clearTm() {
-  clearTimeout(bannerTimer);
   timers.forEach(clearTimeout);
   timers = [];
 }
 
-// Single entry point for path changes (the real backend feeds this too): derives the
-// failover banner from the transition, then publishes the new paths.
+// Every banner write goes through here, so a pending dismiss/countdown never touches a newer banner.
 let bannerTimer: ReturnType<typeof setTimeout> | undefined;
 
+function setBanner(b: Banner | null, dismissMs?: number) {
+  clearTimeout(bannerTimer);
+  app.banner = b;
+  if (b && dismissMs) bannerTimer = setTimeout(() => (app.banner = null), dismissMs);
+}
+
+const errorBanner = (e: ApiError) => setBanner({ kind: 'error', text: e.message });
+
+function countdown(sec: number) {
+  setBanner({ kind: 'error', text: `Server unreachable — retrying in ${sec}s` });
+  if (sec > 1) bannerTimer = setTimeout(() => countdown(sec - 1), 1000);
+}
+
+// Single entry point for path changes (mock tick and backend alike): derives the
+// failover banner from the transition, then publishes the new paths. Failover copy
+// only applies to a live session; otherwise it would wipe a teardown error banner.
 export function applyPaths(next: Path[]) {
-  const b = failoverBanner(app.paths, next);
-  if (b !== undefined) {
-    clearTimeout(bannerTimer);
-    app.banner = b;
-    if (b?.kind === 'ok') {
-      // compare against the proxied object so only this banner is dismissed
-      const shown = app.banner;
-      bannerTimer = setTimeout(() => {
-        if (app.banner === shown) app.banner = null;
-      }, 3500);
-    }
-  }
+  const b = app.conn === 'on' ? failoverBanner(app.paths, next) : undefined;
+  if (b !== undefined) setBanner(b, b?.kind === 'ok' ? 3500 : undefined);
   app.paths = next;
 }
 
 // Traffic simulation tick — 500ms, mirrors the mock's state machine.
-const tick = setInterval(() => {
+const tick = REAL ? undefined : setInterval(() => {
   if (app.conn !== 'on') return;
   const down = (p: Path) => !p.avail || (p.kind === 'wifi' && app.wifiDown);
   const useDown = app.paths.some((p) => p.role === 'use' && down(p));
@@ -196,11 +210,20 @@ const tick = setInterval(() => {
 }, 500);
 
 export function toggleConn() {
+  if (REAL) {
+    setBanner(null);
+    const off = app.conn === 'off' || app.conn === 'error';
+    (off ? cmd.connect() : cmd.disconnect()).catch((e: ApiError) => {
+      if (e.code === 'invalid-settings') nav('settings');
+      errorBanner(e);
+    });
+    return;
+  }
   clearTm();
   if (app.conn !== 'off') {
     app.conn = 'off';
     app.wifiDown = false;
-    app.banner = null;
+    setBanner(null);
     app.paths = app.paths.map((p) => ({ ...p, rate: 0, status: null, wasActive: false }));
     return;
   }
@@ -222,7 +245,7 @@ export function toggleConn() {
 }
 
 export function simulateDrop() {
-  if (app.conn !== 'on' || app.wifiDown) return;
+  if (REAL || app.conn !== 'on' || app.wifiDown) return;
   app.wifiDown = true;
   timers.push(setTimeout(() => (app.wifiDown = false), 6000));
 }
@@ -230,16 +253,17 @@ export function simulateDrop() {
 export const nav = (screen: Screen) => (app.screen = screen);
 
 export function setRole(id: string, role: Role) {
-  app.paths = app.paths.map((p) => (p.id === id ? { ...p, role } : p));
+  // real mode: the backend confirms the role via path-update
+  if (REAL) cmd.setPathRole(id, role).catch(errorBanner);
+  else app.paths = app.paths.map((p) => (p.id === id ? { ...p, role } : p));
 }
 
 export function setSettings(patch: Partial<Settings>) {
   app.settings = { ...app.settings, ...patch };
+  if (REAL) cmd.saveSettings(patch).catch(errorBanner);
 }
 
-export function setSched(scheduler: Scheduler) {
-  app.settings = { ...app.settings, scheduler };
-}
+export const setSched = (scheduler: Scheduler) => setSettings({ scheduler });
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);
 export const toggleAdv = () => (app.advOpen = !app.advOpen);
@@ -256,6 +280,85 @@ export function rerunSetup() {
   app.obStep = 0;
 }
 
+// ---- real backend (§1.2 / §5) ----
+
+const STEP: Record<ConnPhase, string> = {
+  contacting: 'Contacting server…',
+  authenticating: 'Verifying server identity…',
+  tunnelSetup: 'Bringing up secure tunnel…',
+};
+let phase: ConnPhase | null | undefined;
+let connectedAtMs: number | null = null;
+
+function applyConn(e: ConnStateEvent) {
+  const prev = app.conn;
+  app.conn = e.conn;
+  connectedAtMs = e.connectedAtMs;
+  if (e.phase !== phase) {
+    clearTm();
+    app.connStep = STEP[e.phase ?? 'contacting'];
+    // presentation-only step (§6): the wire has no separate identity-verification phase
+    if (e.phase === 'authenticating') timers.push(setTimeout(() => (app.connStep = 'Authenticating…'), 650));
+    phase = e.phase;
+  }
+  if (e.conn === 'on' && prev !== 'on') {
+    app.elapsed = 0;
+    app.dl = [];
+    app.ul = [];
+    app.totDl = 0;
+    app.totUl = 0;
+    app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
+  }
+  // leaving reconnecting drops the countdown; leaving on drops stale failover copy
+  if ((prev === 'reconnecting' || prev === 'on') && e.conn !== prev) setBanner(null);
+  if (e.error) errorBanner(e.error);
+}
+
+function applySnapshot(s: Snapshot, settings: AppSettings) {
+  const { pathRoles: _, ...rest } = settings;
+  app.settings = { ...app.settings, ...rest, authKey: rest.authKey ?? '' };
+  app.mqvpnVersion = s.backend.mqvpnVersion;
+  applyConn({ conn: s.conn, phase: s.phase, connectedAtMs: s.connectedAtMs });
+  applyPaths(toPaths(s.interfaces, s.paths, app.paths));
+}
+
+function applyEvent(e: BackendEvent) {
+  switch (e.type) {
+    case 'conn-state':
+      return applyConn(e.payload);
+    case 'path-update':
+      return applyPaths(toPaths(e.payload.interfaces, e.payload.paths, app.paths));
+    case 'stats-tick': {
+      if (app.conn !== 'on') return; // §5: late ticks at disconnect are possible
+      const t = e.payload;
+      app.dl = [...app.dl, t.dlMbps].slice(-60);
+      app.ul = [...app.ul, t.ulMbps].slice(-60);
+      app.totDl = t.totalRxBytes / 1e6;
+      app.totUl = t.totalTxBytes / 1e6;
+      app.paths = app.paths.map((p) => {
+        const pp = t.perPath.find((x) => x.ifname === p.id);
+        return { ...p, rate: pp ? pp.dlMbps + pp.ulMbps : 0 };
+      });
+      if (connectedAtMs !== null) app.elapsed = (t.epochMs - connectedAtMs) / 1000;
+      app.latency = t.latencyMs;
+      app.loss = t.lossPct;
+      return;
+    }
+    case 'reconnect-pending':
+      return countdown(e.payload.delaySec);
+    case 'backend-error':
+      return errorBanner(e.payload);
+  }
+}
+
+let unlisten: (() => void) | undefined;
+let disposed = false;
+if (REAL) {
+  start(applySnapshot, applyEvent)
+    .then((u) => (disposed ? u() : (unlisten = u)))
+    .catch((e: ApiError) => errorBanner(e));
+}
+
 // Dev HMR: dispose only fires on an accepted module, so self-accept to stop the old
 // instance's tick/listener/timers, then invalidate so the importers pick up the new store.
 if (import.meta.hot) {
@@ -263,6 +366,9 @@ if (import.meta.hot) {
     clearInterval(tick);
     mq.removeEventListener('change', onSchemeChange);
     clearTm();
+    clearTimeout(bannerTimer);
+    disposed = true;
+    unlisten?.();
   });
   import.meta.hot.accept(() => import.meta.hot?.invalidate());
 }
