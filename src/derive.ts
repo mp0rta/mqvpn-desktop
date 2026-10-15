@@ -53,9 +53,9 @@ export function failoverBanner(prev: Path[], next: Path[]): Banner | null | unde
       ? { kind: 'warn', text: `${names(lost, next)} lost — traffic continues on ${names(remaining, next)}.` }
       : null;
   }
-  const back = next.filter((p) => p.wasActive && isOk(p) && prevOf(p) && !isOk(prevOf(p)!));
+  const back = next.filter((p) => isOk(p) && prevOf(p)?.wasActive && !isOk(prevOf(p)!));
   if (back.length)
-    return { kind: 'ok', text: `${names(back, next)} is back — sharing traffic across both connections again.` };
+    return { kind: 'ok', text: `${names(back, next)} ${back.length > 1 ? 'are' : 'is'} back — sharing traffic across both connections again.` };
   return undefined;
 }
 
