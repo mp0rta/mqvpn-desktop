@@ -1,5 +1,6 @@
 // M1: UI mock only. M2 adds the mqvpn CLI sidecar (config generation, elevated
 // spawn, stdout parsing -> `conn-state` / `path-update` / `stats-tick` events).
+mod core;
 mod counters;
 mod logline;
 mod model;
