@@ -63,6 +63,8 @@ pub fn close_reason_code(reason: &str) -> Option<ErrorCode> {
         "OK" => None,
         "connection timeout" => Some(ErrorCode::Unreachable),
         "TLS error" => Some(ErrorCode::TlsFailed),
+        // libmqvpn never emits MQVPN_ERR_TIMEOUT: drops and first-connect failures arrive as "connection closed".
+        "connection closed" => Some(ErrorCode::Unreachable),
         "authentication failure" => Some(ErrorCode::AuthFailed),
         "protocol error" => Some(ErrorCode::Protocol),
         _ => Some(ErrorCode::Engine),
@@ -107,6 +109,7 @@ mod tests {
         assert_eq!(close_reason_code("authentication failure"), Some(ErrorCode::AuthFailed));
         assert_eq!(close_reason_code("protocol error"), Some(ErrorCode::Protocol));
         assert_eq!(close_reason_code("IP pool exhausted"), Some(ErrorCode::Engine));
+        assert_eq!(close_reason_code("connection closed"), Some(ErrorCode::Unreachable));
         assert_eq!(close_reason_code("OK"), None);
     }
 }
