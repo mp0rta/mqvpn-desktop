@@ -135,6 +135,7 @@ impl Core {
                         self.connected_at_ms = Some(now_ms);
                     }
                     self.attempt = 0;
+                    self.close_reason = None; // stale once the session is back up
                 }
                 self.conn = conn;
                 self.phase = phase;
@@ -295,6 +296,16 @@ mod tests {
         assert_eq!((att(&mut c), att(&mut c)), (1, 2));
         c.on_log(st("RECONNECTING", "ESTABLISHED"), 40);
         assert_eq!(att(&mut c), 1);
+    }
+    #[test] fn stale_reason_cleared_after_reconnect() {
+        let mut c = core();
+        on(&mut c);
+        c.on_log(LogEvent::TunnelClosed { reason: "connection closed".into() }, 20);
+        c.on_log(st("ESTABLISHED", "RECONNECTING"), 30);
+        c.on_log(st("RECONNECTING", "ESTABLISHED"), 40);
+        let o = c.on_exit(HelperExit::Signal(9));
+        let p = conn_of(&o);
+        assert_eq!((p.conn.clone(), p.error.as_ref().unwrap().code.clone()), (ConnState::Error, ErrorCode::IpcLost));
     }
     #[test] fn interfaces_change_emits_once() {
         let mut c = core();
