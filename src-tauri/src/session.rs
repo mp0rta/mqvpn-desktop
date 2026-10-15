@@ -152,12 +152,14 @@ fn persist(app: &AppHandle, b: &Backend, s: &AppSettings) -> Result<(), ApiError
     settings::save(&b.settings_file, s).inspect_err(|e| emit_all(app, vec![Out::BackendError(e.clone())]))
 }
 
-#[tauri::command]
+// `async` runs these sync bodies on the thread pool, so their emits queue through the event-loop
+// proxy FIFO with pump/ticker emits; on the main thread they would eval inline and jump the queue (§1.2).
+#[tauri::command(async)]
 pub fn get_snapshot(b: State<'_, Backend>) -> Snapshot {
     b.core().snapshot()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
     let mut core = b.core();
     let outs = core.begin_connect()?;
@@ -178,7 +180,7 @@ pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn disconnect(b: State<'_, Backend>) -> Result<(), ApiError> {
     let mut core = b.core();
     if matches!(core.conn, ConnState::Off | ConnState::Error) { return Ok(()); }
@@ -187,7 +189,7 @@ pub fn disconnect(b: State<'_, Backend>) -> Result<(), ApiError> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_path_role(app: AppHandle, b: State<'_, Backend>, ifname: String, role: PathRole) -> Result<(), ApiError> {
     let mut core = b.core();
     let mut next = core.settings.clone();
@@ -198,12 +200,12 @@ pub fn set_path_role(app: AppHandle, b: State<'_, Backend>, ifname: String, role
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_settings(b: State<'_, Backend>) -> AppSettings {
     b.core().settings.clone()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_settings(app: AppHandle, b: State<'_, Backend>, patch: serde_json::Value) -> Result<AppSettings, ApiError> {
     let mut core = b.core();
     let next = settings::merge_patch(&core.settings, patch)?;
