@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::model::{IfKind, NetInterface};
 use std::{fs, path::Path};
 

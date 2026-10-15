@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use crate::logline::{close_reason_code, engine_state, LogEvent};
 use crate::model::*;
 use crate::settings::role_of;
@@ -89,7 +88,7 @@ impl Core {
     }
 
     pub fn begin_connect(&mut self) -> Result<Vec<Out>, ApiError> {
-        let key_empty = self.settings.auth_key.as_deref().map_or(true, str::is_empty);
+        let key_empty = self.settings.auth_key.as_deref().is_none_or(str::is_empty);
         if self.settings.server_addr.is_empty() || key_empty {
             return Err(ApiError::new(ErrorCode::InvalidSettings, None));
         }
