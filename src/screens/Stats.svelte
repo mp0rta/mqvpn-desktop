@@ -55,8 +55,8 @@
       {@render detailRow('Session time', fmtEl(app.elapsed), false)}
       {@render detailRow('Data received', fmtMB(app.totDl), false)}
       {@render detailRow('Data sent', fmtMB(app.totUl), false)}
-      {@render detailRow('Latency', app.latency === null ? "—" : `${Math.round(app.latency)} ms`, false)}
-      {@render detailRow('Packet loss', '0.0%', true)}
+      {@render detailRow('Latency', app.latency == null ? '—' : `${Math.round(app.latency)} ms`, false)}
+      {@render detailRow('Packet loss', app.loss == null ? '—' : `${app.loss.toFixed(1)}%`, true)}
     </div>
     <div class="card" style="padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">
       <div style="font-size: 12px; font-weight: 600; color: var(--text)">Share per connection</div>
