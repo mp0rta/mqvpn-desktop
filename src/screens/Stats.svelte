@@ -55,7 +55,7 @@
       {@render detailRow('Session time', fmtEl(app.elapsed), false)}
       {@render detailRow('Data received', fmtMB(app.totDl), false)}
       {@render detailRow('Data sent', fmtMB(app.totUl), false)}
-      {@render detailRow('Latency', `${Math.round(app.latency)} ms`, false)}
+      {@render detailRow('Latency', app.latency === null ? "—" : `${Math.round(app.latency)} ms`, false)}
       {@render detailRow('Packet loss', '0.0%', true)}
     </div>
     <div class="card" style="padding: 12px 14px; display: flex; flex-direction: column; gap: 10px">

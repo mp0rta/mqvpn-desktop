@@ -1,4 +1,4 @@
-import type { AppState, Path, PathKind } from './types';
+import type { AppState, Banner, ConnState, Path, PathKind } from './types';
 
 // Presentation logic lifted from the mock's renderVals().
 
@@ -12,51 +12,66 @@ export interface PathView extends Path {
   sub: string;
   color: string;
   opacity: number;
-  dotColor: string;
-  statusLabel: string;
+  dot: string;
+  label: string;
   showBar: boolean;
   barPct: string;
   rateText: string;
 }
 
-export function isPathDown(s: AppState, p: Path): boolean {
-  return p.id === 'wifi' && s.wifiDown;
+/** §11 path presentation table, rows in order. */
+export function pathStatus(conn: ConnState, p: Path): { label: string; dot: string } {
+  void conn; // status is null whenever no session exists, so it alone drives the table
+  if (!p.avail) return { label: 'Not connected', dot: 'var(--sep)' };
+  if (p.role === 'off') return { label: 'Off', dot: 'var(--t2)' };
+  if (p.status === 'closed' || p.status === 'degraded') return { label: 'Lost', dot: 'var(--red)' };
+  if (p.status === 'standby' || (p.role === 'backup' && p.status === 'active'))
+    return { label: 'Standby', dot: 'var(--orange)' };
+  if (p.status === 'active') return { label: 'Active', dot: 'var(--green)' };
+  return { label: 'Ready', dot: 'var(--t2)' };
+}
+
+export const isOk = (p: Path): boolean => p.avail && p.status === 'active';
+
+/** Degraded rule: a `use` path that carried traffic this session and no longer does. */
+export function downPaths(s: AppState): Path[] {
+  return s.conn === 'on' ? s.paths.filter((p) => p.role === 'use' && p.wasActive && !isOk(p)) : [];
+}
+
+export const displayName = (paths: Path[], p: Path): string =>
+  paths.some((o) => o !== p && o.name === p.name) ? p.dev : p.name;
+
+const names = (paths: Path[], all: Path[]) => paths.map((p) => displayName(all, p)).join(' and ');
+
+/** undefined = no change, null = clear the banner. */
+export function failoverBanner(prev: Path[], next: Path[]): Banner | null | undefined {
+  const prevOf = (p: Path) => prev.find((o) => o.id === p.id);
+  const lost = next.filter((p) => p.role === 'use' && !isOk(p) && prevOf(p) && isOk(prevOf(p)!));
+  if (lost.length) {
+    const remaining = next.filter((p) => p.role === 'use' && isOk(p));
+    return remaining.length
+      ? { kind: 'warn', text: `${names(lost, next)} lost — traffic continues on ${names(remaining, next)}.` }
+      : null;
+  }
+  const back = next.filter((p) => p.wasActive && isOk(p) && prevOf(p) && !isOk(prevOf(p)!));
+  if (back.length)
+    return { kind: 'ok', text: `${names(back, next)} is back — sharing traffic across both connections again.` };
+  return undefined;
 }
 
 export function pathViews(s: AppState): PathView[] {
   const isOn = s.conn === 'on';
   const total = s.paths.reduce((a, p) => a + p.rate, 0);
   return s.paths.map((p) => {
-    const down = isPathDown(s, p);
-    let dot = 'var(--t2)';
-    let label = 'Ready';
-    if (!p.avail) {
-      dot = 'var(--sep)';
-      label = 'Not connected';
-    } else if (down) {
-      dot = 'var(--red)';
-      label = 'Lost';
-    } else if (p.role === 'off') {
-      label = 'Off';
-    } else if (isOn) {
-      if (p.rate > 1) {
-        dot = 'var(--green)';
-        label = 'Active';
-      } else if (p.role === 'backup') {
-        dot = 'var(--orange)';
-        label = 'Standby';
-      } else {
-        dot = 'var(--green)';
-        label = 'Active';
-      }
-    }
+    const { label, dot } = pathStatus(s.conn, p);
     return {
       ...p,
+      name: displayName(s.paths, p),
       sub: `${p.dev} · ${p.net}`,
-      color: PATH_COLOR[p.id],
+      color: PATH_COLOR[p.kind],
       opacity: p.avail ? 1 : 0.55,
-      dotColor: dot,
-      statusLabel: label,
+      dot,
+      label,
       showBar: isOn && p.avail && p.role !== 'off',
       barPct: `${total > 0.5 && p.rate > 0.5 ? Math.max(2, Math.round((p.rate / total) * 100)) : 0}%`,
       rateText: fmtRate(p.rate),
@@ -69,8 +84,8 @@ export function activePathViews(s: AppState): PathView[] {
 }
 
 export function titleDotColor(s: AppState): string {
-  if (s.conn === 'on') return s.wifiDown ? 'var(--orange)' : 'var(--green)';
-  if (s.conn === 'connecting') return 'var(--orange)';
+  if (s.conn === 'on') return downPaths(s).length ? 'var(--orange)' : 'var(--green)';
+  if (s.conn === 'connecting' || s.conn === 'reconnecting') return 'var(--orange)';
   return 'var(--t2)';
 }
 
@@ -82,16 +97,17 @@ export interface StatusView {
 }
 
 export function statusView(s: AppState): StatusView {
-  if (s.conn === 'connecting') {
+  if (s.conn === 'connecting' || s.conn === 'reconnecting') {
     return { title: 'Connecting…', sub: s.connStep, subColor: 'var(--t2)', pulsing: true };
   }
   if (s.conn === 'on') {
+    const n = downPaths(s).length;
     return {
       title: 'Connected',
       sub:
         `Protected · ${fmtEl(s.elapsed)}` +
-        (s.wifiDown ? ' · 1 connection down, still protected' : ''),
-      subColor: s.wifiDown ? 'var(--orange)' : 'var(--green)',
+        (n ? ` · ${n} connection${n > 1 ? 's' : ''} down, still protected` : ''),
+      subColor: n ? 'var(--orange)' : 'var(--green)',
       pulsing: false,
     };
   }

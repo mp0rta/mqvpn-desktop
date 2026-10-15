@@ -30,7 +30,7 @@
 {/snippet}
 
 {#snippet radio(sched: Scheduler, label: string, dim: string)}
-  {@const selected = s.sched === sched}
+  {@const selected = s.scheduler === sched}
   <button
     class="btn-text"
     onclick={() => setSched(sched)}
@@ -104,8 +104,8 @@
       {@render toggleRow(
         'Reconnect automatically',
         'Retry every 5 seconds if the server is unreachable',
-        s.autoRe,
-        () => setSettings({ autoRe: !s.autoRe }),
+        s.autoReconnect,
+        () => setSettings({ autoReconnect: !s.autoReconnect }),
         false,
       )}
       {@render toggleRow(
@@ -135,7 +135,6 @@
           <div style="font-size: 13px; color: var(--text)">How traffic is split</div>
           {@render radio('wlb', 'Balanced', '(recommended) — by each connection’s capacity')}
           {@render radio('minrtt', 'Lowest delay', '— always pick the fastest-responding path')}
-          {@render radio('backup_fec', 'Extra reliable', '— adds recovery data (experimental)')}
         </div>
         {@render toggleRow('IPv6 inside the tunnel', null, s.ipv6, () => setSettings({ ipv6: !s.ipv6 }), true)}
       </div>

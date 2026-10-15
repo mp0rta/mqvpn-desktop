@@ -1,4 +1,5 @@
-import type { AppState, Banner, Role, Scheduler, Screen, Settings } from './types';
+import { failoverBanner } from './derive';
+import type { AppState, Path, Role, Scheduler, Screen, Settings } from './types';
 
 // M1 mock: the tick/connect/failover simulation below stands in for the Rust
 // backend events (`conn-state`, `path-update`, `stats-tick`) planned for M2.
@@ -15,10 +16,10 @@ const DEFAULT_SETTINGS: Settings = {
   authKey: 'mPyVpoQWcp5gr404xvS1',
   insecure: true,
   killSwitch: true,
-  autoRe: true,
+  autoReconnect: true,
   dnsOn: true,
   dns: '1.1.1.1',
-  sched: 'wlb',
+  scheduler: 'wlb',
   ipv6: true,
 };
 
@@ -68,10 +69,14 @@ function applyDevPreset(s: AppState): AppState {
     s = {
       ...s,
       wifiDown: true,
-      banner: {
-        text: 'Wi‑Fi lost — traffic moved to Cellular instantly. Nothing was interrupted.',
-        kind: 'warn',
-      },
+      paths: s.paths.map((p) =>
+        p.kind === 'wifi'
+          ? { ...p, status: 'closed' as const, wasActive: true }
+          : p.avail
+            ? { ...p, status: 'active' as const, wasActive: true }
+            : p,
+      ),
+      banner: { text: 'Wi-Fi lost — traffic continues on Cellular.', kind: 'warn' },
     };
   }
   return s;
@@ -92,10 +97,12 @@ function initialState(p: Persisted): AppState {
     totDl: 0,
     totUl: 0,
     latency: 24,
+    loss: null,
+    mqvpnVersion: null,
     paths: [
-      { id: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'HomeNet-5G', role: 'use', avail: true, base: 96, rate: 0 },
-      { id: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'backup', avail: true, base: 44, rate: 0 },
-      { id: 'eth', name: 'Ethernet', dev: 'en1', net: 'No cable', role: 'off', avail: false, base: 0, rate: 0 },
+      { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'HomeNet-5G', role: 'use', avail: true, status: null, wasActive: false, base: 96, rate: 0 },
+      { id: 'pdp0', kind: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'use', avail: true, status: null, wasActive: false, base: 44, rate: 0 },
+      { id: 'en1', kind: 'eth', name: 'Ethernet', dev: 'en1', net: 'No cable', role: 'off', avail: false, status: null, wasActive: false, base: 0, rate: 0 },
     ],
     settings: p.settings,
     keyShown: false,
@@ -132,27 +139,46 @@ export function persistSnapshot(): string {
   return JSON.stringify(p);
 }
 
+let timers: ReturnType<typeof setTimeout>[] = [];
+
+function clearTm() {
+  timers.forEach(clearTimeout);
+  timers = [];
+}
+
+// Single entry point for path changes (the real backend feeds this too): derives the
+// failover banner from the transition, then publishes the new paths.
+export function applyPaths(next: Path[]) {
+  const b = failoverBanner(app.paths, next);
+  if (b !== undefined) {
+    app.banner = b;
+    if (b?.kind === 'ok') {
+      timers.push(setTimeout(() => (app.banner = null), 3500));
+    }
+  }
+  app.paths = next;
+}
+
 // Traffic simulation tick — 500ms, mirrors the mock's state machine.
 const tick = setInterval(() => {
   if (app.conn !== 'on') return;
-  const useDown = app.paths.some(
-    (p) => p.role === 'use' && (!p.avail || (p.id === 'wifi' && app.wifiDown)),
-  );
+  const down = (p: Path) => !p.avail || (p.kind === 'wifi' && app.wifiDown);
+  const useDown = app.paths.some((p) => p.role === 'use' && down(p));
   const paths = app.paths.map((p) => {
+    const up = p.avail && p.role !== 'off';
+    const status = !up ? p.status : p.kind === 'wifi' && app.wifiDown ? ('closed' as const) : ('active' as const);
     let t = 0;
-    if (p.avail) {
-      const down = p.id === 'wifi' && app.wifiDown;
-      if (down) t = 0;
-      else if (p.role === 'use') t = p.base;
+    if (up && !down(p)) {
+      if (p.role === 'use') t = p.base;
       else if (p.role === 'backup') t = useDown ? p.base * 1.25 : 0.3;
     }
     let r = p.rate + (t - p.rate) * 0.35;
     if (t > 1) r += (Math.random() - 0.5) * t * 0.12;
-    return { ...p, rate: Math.max(0, r) };
+    return { ...p, status, wasActive: p.wasActive || status === 'active', rate: Math.max(0, r) };
   });
   const dlNow = paths.reduce((a, p) => a + p.rate, 0);
   const ulNow = dlNow * 0.13 + (dlNow > 1 ? Math.random() * 2 : 0);
-  app.paths = paths;
+  applyPaths(paths);
   app.dl = [...app.dl, dlNow].slice(-60);
   app.ul = [...app.ul, ulNow].slice(-60);
   app.elapsed += 0.5;
@@ -161,20 +187,13 @@ const tick = setInterval(() => {
   app.latency = (app.wifiDown ? 33 : 21) + Math.random() * 7;
 }, 500);
 
-let timers: ReturnType<typeof setTimeout>[] = [];
-
-function clearTm() {
-  timers.forEach(clearTimeout);
-  timers = [];
-}
-
 export function toggleConn() {
   clearTm();
   if (app.conn !== 'off') {
     app.conn = 'off';
     app.wifiDown = false;
     app.banner = null;
-    app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
+    app.paths = app.paths.map((p) => ({ ...p, rate: 0, status: null, wasActive: false }));
     return;
   }
   app.conn = 'connecting';
@@ -196,23 +215,8 @@ export function toggleConn() {
 
 export function simulateDrop() {
   if (app.conn !== 'on' || app.wifiDown) return;
-  const warn: Banner = {
-    text: 'Wi‑Fi lost — traffic moved to Cellular instantly. Nothing was interrupted.',
-    kind: 'warn',
-  };
-  const ok: Banner = {
-    text: 'Wi‑Fi is back — sharing traffic across both connections again.',
-    kind: 'ok',
-  };
   app.wifiDown = true;
-  app.banner = warn;
-  timers.push(
-    setTimeout(() => {
-      app.wifiDown = false;
-      app.banner = ok;
-    }, 6000),
-  );
-  timers.push(setTimeout(() => (app.banner = null), 9500));
+  timers.push(setTimeout(() => (app.wifiDown = false), 6000));
 }
 
 export const nav = (screen: Screen) => (app.screen = screen);
@@ -225,8 +229,8 @@ export function setSettings(patch: Partial<Settings>) {
   app.settings = { ...app.settings, ...patch };
 }
 
-export function setSched(sched: Scheduler) {
-  app.settings = { ...app.settings, sched };
+export function setSched(scheduler: Scheduler) {
+  app.settings = { ...app.settings, scheduler };
 }
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);
