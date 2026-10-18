@@ -66,7 +66,7 @@ Dev builds only: dashed-border ghost button "Demo: simulate a Wi‑Fi drop" pinn
 
 ### 4. Stats
 Title "Statistics".
-- Connected: throughput card — header "Throughput · last 30 s" + right-aligned "N Mbps max"; 110px-tall line chart, download as accent line (2px) with 13%-opacity area fill, upload as green line; legend chips below with live values. Details card (rows separated by 1px `--sep`, label `--t2` left / value 12.5px/500 tabular right): Session time, Data received, Data sent, Latency, Packet loss. "Share per connection" card: per active path, name + bar + percentage.
+- Connected: two rate cards, "Download" then "Upload" — header "<Download|Upload> · last 30 s" + right-aligned "N Mbps max"; 84px-tall line chart with dashed top/mid gridlines and a solid baseline (`--sep`): the total as a 2.5px `--text` line over a 6%-opacity `--text` area, plus a 1.5px line per carrying path in its path color (as the Android app's bandwidth chart); legend chips below with live values ("Total N Mbps", then each path's display name and value). Details card (rows separated by 1px `--sep`, label `--t2` left / value 12.5px/500 tabular right): Session time, Data received, Data sent, Latency, Packet loss. (Owner revision: these per-path charts replace the original single throughput chart and the "Share per connection" card; the .dc.html mock still shows the original.)
 - Not connected: centered empty state — bars icon, "Connect to see live statistics", accent link "Go to Home".
 
 ### 5. Settings

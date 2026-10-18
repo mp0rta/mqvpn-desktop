@@ -124,30 +124,45 @@ export const BANNER_BG: Record<'warn' | 'ok' | 'error', string> = {
   error: 'var(--red)',
 };
 
-// Throughput chart geometry (Stats screen), verbatim from the mock.
-export const CHART_W = 336;
-export const CHART_H = 110;
+// Stats rate charts (Download / Upload): the total plus one line per carrying path over the
+// 60-sample window. Scale and x/y mapping as the mock's throughput chart.
+export const RATE_CHART_W = 336;
+export const RATE_CHART_H = 84;
 const CHART_CAP = 60;
 
-export interface ChartView {
-  dlPts: string;
-  ulPts: string;
-  dlArea: string;
+export type RateDir = 'dl' | 'ul';
+
+export interface RateChart {
+  total: string;
+  area: string;
+  paths: { id: string; color: string; pts: string }[];
+  /** y of the dashed top/mid gridlines and of the zero baseline */
+  grid: { top: number; mid: number; zero: number };
   yMaxLabel: string;
+  legend: { label: string; color: string; value: number }[];
 }
 
-export function chartView(s: AppState): ChartView {
-  const maxV = Math.max(20, ...s.dl, ...s.ul) * 1.2;
-  const px = (i: number) => (i / (CHART_CAP - 1)) * CHART_W;
-  const py = (v: number) => CHART_H - 4 - (v / maxV) * (CHART_H - 14);
+export function rateChart(s: AppState, dir: RateDir): RateChart {
+  const total = s[dir];
+  const series = (id: string) => s.perPath.map((x) => x[id]?.[dir] ?? 0); // absent = carried nothing
+  const shown = s.paths.filter((p) => series(p.id).some((v) => v > 0.5));
+  const maxV = Math.max(20, ...total, ...shown.flatMap((p) => series(p.id))) * 1.2;
+  const px = (i: number) => (i / (CHART_CAP - 1)) * RATE_CHART_W;
+  const py = (v: number) => RATE_CHART_H - 4 - (v / maxV) * (RATE_CHART_H - 14);
   const mk = (arr: number[]) =>
-    arr.map((v, i) => `${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(' ');
-  const dlPts = mk(s.dl.length ? s.dl : [0]);
+    (arr.length ? arr : [0]).map((v, i) => `${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(' ');
+  const last = (arr: number[]) => (arr.length ? arr[arr.length - 1] : 0);
+  const totalPts = mk(total);
   return {
-    dlPts,
-    ulPts: mk(s.ul.length ? s.ul : [0]),
-    dlArea: `0,${CHART_H} ${dlPts} ${px(Math.max(0, s.dl.length - 1)).toFixed(1)},${CHART_H}`,
+    total: totalPts,
+    area: `0,${RATE_CHART_H} ${totalPts} ${px(Math.max(0, total.length - 1)).toFixed(1)},${RATE_CHART_H}`,
+    paths: shown.map((p) => ({ id: p.id, color: PATH_COLOR[p.kind], pts: mk(series(p.id)) })),
+    grid: { top: py(maxV), mid: py(maxV / 2), zero: py(0) },
     yMaxLabel: `${Math.round(maxV)} Mbps max`,
+    legend: [
+      { label: 'Total', color: 'var(--text)', value: last(total) },
+      ...shown.map((p) => ({ label: displayName(s.paths, p), color: PATH_COLOR[p.kind], value: last(series(p.id)) })),
+    ],
   };
 }
 

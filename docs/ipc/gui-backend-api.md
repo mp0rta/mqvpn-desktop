@@ -465,7 +465,7 @@ active.
 | Use/Off segmented | `set_path_role` → confirmed by `path-update` |
 | Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over |
 | Reconnect banner + countdown | `reconnect-pending` |
-| Stats chart/details | `stats-tick` (60-sample ring, frontend) |
+| Stats Download/Upload charts + details | `stats-tick` — totals from `dlMbps`/`ulMbps`, one line per path from `perPath[].dlMbps`/`ulMbps` (60-sample ring, frontend) |
 | Settings rows | `get_settings` / `save_settings` |
 | Server footer | `settings.serverAddr` |
 | Setup step 3 interface list | `Snapshot.interfaces` + `path-update` |
