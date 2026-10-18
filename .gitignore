@@ -6,3 +6,4 @@ src-tauri/gen/
 *.local
 /*.zip
 helper/target/
+src-tauri/binaries/

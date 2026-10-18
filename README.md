@@ -20,6 +20,11 @@ Note: if `npm run dev` dies with `ENOSPC` (inotify watcher limit), either raise
 `fs.inotify.max_user_watches` or use a watch-free static serve:
 `NODE_ENV=development npx vite build --mode development --outDir dist-dev && npx vite preview --outDir dist-dev`.
 
+Build the sidecars first with `scripts/build-sidecars.sh`; it needs an mqvpn checkout at the commit in
+`scripts/mqvpn-pin` (default `../mqvpn`, override with `MQVPN_SRC=/path/to/mqvpn`). `npm run dev` is the
+browser mock; `npm run tauri dev` runs the real backend. Connect asks for the admin password every time
+(no polkit policy until packaging).
+
 ### Dev-only state presets
 
 In dev builds, URL query params preset app state (handy for screenshots/manual testing):
