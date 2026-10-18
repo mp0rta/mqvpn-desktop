@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { failoverBanner, pathStatus, titleDotColor } from './derive.ts';
+import { failoverBanner, pathStatus, RATE_CHART_H, rateChart, titleDotColor } from './derive.ts';
 import type { AppState, Path } from './types.ts';
 
 const mk = (over: Partial<Path> = {}): Path => ({
@@ -51,4 +51,38 @@ test('plural back copy', () => {
   const b = mk({ id: 'b', name: 'Cellular', status: 'active', wasActive: true });
   const down = (p: Path) => ({ ...p, avail: false });
   assert.equal(failoverBanner([down(a), down(b)], [a, b])?.text, 'Wi-Fi and Cellular are back — sharing traffic across both connections again.');
+});
+
+// Stats: per-direction rate charts (total + one line per carrying path)
+const wifi = mk({ id: 'en0', kind: 'wifi', name: 'Wi-Fi' });
+const cell = mk({ id: 'pdp0', kind: 'cell', name: 'Cellular' });
+const eth = mk({ id: 'en1', kind: 'eth', name: 'Ethernet' });
+const rates = state({
+  paths: [wifi, cell, eth],
+  dl: [10, 30],
+  ul: [2, 3],
+  perPath: [
+    { en0: { dl: 6, ul: 1.5 }, pdp0: { dl: 4, ul: 0.5 }, en1: { dl: 0, ul: 0 } },
+    { en0: { dl: 20, ul: 2 }, pdp0: { dl: 10, ul: 1 }, en1: { dl: 0, ul: 0 } },
+  ],
+});
+test('rate chart: a line per carrying path plus the total, in app path order', () => {
+  const c = rateChart(rates, 'dl');
+  assert.deepEqual(c.paths.map((p) => p.color), ['var(--accent)', 'var(--green)']);
+  assert.deepEqual(c.legend.map((l) => [l.label, l.value]), [['Total', 30], ['Wi-Fi', 20], ['Cellular', 10]]);
+});
+test('upload chart reads the ul side', () => {
+  assert.deepEqual(rateChart(rates, 'ul').legend.map((l) => l.value), [3, 2, 1]);
+});
+test('a path missing from a sample plots at zero', () => {
+  const c = rateChart({ ...rates, perPath: [{ en0: { dl: 6, ul: 1 } }, rates.perPath[1]] }, 'dl');
+  assert.equal(Number(c.paths[1].pts.split(' ')[0].split(',')[1]), RATE_CHART_H - 4);
+});
+test('y max covers a path peak above the total', () => {
+  const s = { ...rates, dl: [10, 5], perPath: [{ en0: { dl: 40, ul: 0 } }, { en0: { dl: 5, ul: 0 } }] };
+  assert.equal(rateChart(s, 'dl').yMaxLabel, '48 Mbps max');
+});
+test('idle and unknown paths are not drawn', () => {
+  const s = { ...rates, perPath: rates.perPath.map((p) => ({ ...p, ghost: { dl: 9, ul: 9 } })) };
+  assert.deepEqual(rateChart(s, 'dl').paths.map((p) => p.id), ['en0', 'pdp0']);
 });

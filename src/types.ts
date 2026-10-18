@@ -53,6 +53,8 @@ export interface AppState {
   banner: Banner | null;
   dl: number[];
   ul: number[];
+  /** Per-path Mbps for each sample of dl/ul (same index), keyed by path id. */
+  perPath: Record<string, { dl: number; ul: number }>[];
   totDl: number;
   totUl: number;
   latency: number | null;

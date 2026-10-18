@@ -104,6 +104,7 @@ function initialState(p: Required<Persisted>): AppState {
     banner: null,
     dl: [],
     ul: [],
+    perPath: [],
     totDl: 0,
     totUl: 0,
     latency: REAL ? null : 24,
@@ -197,11 +198,15 @@ const tick = REAL ? undefined : setInterval(() => {
     if (t > 1) r += (Math.random() - 0.5) * t * 0.12;
     return { ...p, status, wasActive: p.wasActive || status === 'active', rate: Math.max(0, r) };
   });
+  const sample = Object.fromEntries(
+    paths.map((p) => [p.id, { dl: p.rate, ul: p.rate * 0.13 + (p.rate > 1 ? Math.random() * 0.8 : 0) }]),
+  );
   const dlNow = paths.reduce((a, p) => a + p.rate, 0);
-  const ulNow = dlNow * 0.13 + (dlNow > 1 ? Math.random() * 2 : 0);
+  const ulNow = Object.values(sample).reduce((a, x) => a + x.ul, 0);
   applyPaths(paths);
   app.dl = [...app.dl, dlNow].slice(-60);
   app.ul = [...app.ul, ulNow].slice(-60);
+  app.perPath = [...app.perPath, sample].slice(-60);
   app.elapsed += 0.5;
   app.totDl += dlNow * 0.0625;
   app.totUl += ulNow * 0.0625;
@@ -237,6 +242,7 @@ export function toggleConn() {
       app.elapsed = 0;
       app.dl = [];
       app.ul = [];
+      app.perPath = [];
       app.totDl = 0;
       app.totUl = 0;
     }, CONNECT_STEPS.length * 650 + 300),
@@ -302,6 +308,7 @@ function applyConn(e: ConnStateEvent) {
     app.elapsed = 0;
     app.dl = [];
     app.ul = [];
+    app.perPath = [];
     app.totDl = 0;
     app.totUl = 0;
     app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
@@ -330,6 +337,10 @@ function applyEvent(e: BackendEvent) {
       const t = e.payload;
       app.dl = [...app.dl, t.dlMbps].slice(-60);
       app.ul = [...app.ul, t.ulMbps].slice(-60);
+      app.perPath = [
+        ...app.perPath,
+        Object.fromEntries(t.perPath.map((x) => [x.ifname, { dl: x.dlMbps, ul: x.ulMbps }])),
+      ].slice(-60);
       app.totDl = t.totalRxBytes / 1e6;
       app.totUl = t.totalTxBytes / 1e6;
       app.paths = app.paths.map((p) => {
