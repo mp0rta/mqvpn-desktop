@@ -170,6 +170,9 @@ function setBanner(b: Banner | null, dismissMs?: number) {
   if (b && dismissMs) bannerTimer = setTimeout(() => (app.banner = null), dismissMs);
 }
 
+// Generic engine and scheduler notices clear themselves; the Settings note and Engine messages list are the record.
+const NOTICE_MS = 8000;
+
 const errorBanner = (e: ApiError) => setBanner({ kind: 'error', text: e.message });
 
 function countdown(sec: number) {
@@ -327,8 +330,8 @@ function applyConn(e: ConnStateEvent) {
 
 function applyScheduler(st: SchedulerStatus | null) {
   app.serverScheduler = st;
-  const b = schedulerBanner(st);
-  if (b) setBanner(b);
+  const b = schedulerBanner(st, app.settings.redundant);
+  if (b) setBanner(b, NOTICE_MS);
 }
 
 function applySnapshot(s: Snapshot, settings: AppSettings) {
@@ -374,7 +377,8 @@ function applyEvent(e: BackendEvent) {
     case 'engine-message': {
       app.messages = [...app.messages, e.payload].slice(-200);
       const b = engineBanner(e.payload, app.banner);
-      if (b) setBanner(b, b.kind === 'ok' ? 3500 : undefined);
+      // curated redundant notices keep the usual rules (ok fades, paused stays); generic ones time out
+      if (b) setBanner(b, e.payload.code ? (b.kind === 'ok' ? 3500 : undefined) : NOTICE_MS);
       return;
     }
     case 'server-scheduler':

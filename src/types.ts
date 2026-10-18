@@ -27,6 +27,8 @@ export interface Path {
 export interface Banner {
   text: string;
   kind: BannerKind;
+  /** Auto-dismissing notice (generic warning, scheduler): a generic error may replace it. */
+  soft?: boolean;
 }
 
 export interface Settings {

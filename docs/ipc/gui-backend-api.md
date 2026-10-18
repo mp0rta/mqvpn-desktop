@@ -19,10 +19,28 @@ rev6 → rev7 (settings lock, server scheduler, engine messages; 2026-10-19):
   server" when it did (§10).
 - **Engine messages**: new event `engine-message` and `Snapshot.messages`
   (`EngineMessage[]`, oldest first, last 200): every mqvpn `[WRN]`/`[ERR]`
-  line plus the two redundant-mode INF notices, so nothing mqvpn says is
-  dropped. `notify` says whether the UI may raise a banner for it (false for
-  xquic's own diagnostics); `code` marks the two redundant notices.
+  line (and bare `error: …` line) plus the two redundant-mode INF notices, so
+  nothing mqvpn says is dropped. `notify` says whether the UI may raise a
+  banner for it (false for xquic's own diagnostics and for lines that already
+  drive state); `code` marks the two redundant notices.
 - §8: scheduler row no longer says "no GUI surface for it yet".
+- Fix round 1 (same day):
+  - Banner slot: the generic engine banners and the two scheduler banners
+    **auto-dismiss after 8 s**, so one warning (e.g. the `--insecure` notice
+    printed on every connect) cannot hold the slot for the whole session. A
+    generic **error** may replace a generic warning or a scheduler banner;
+    nothing generic replaces any other banner (failover, reconnect, TLS,
+    redundant, a generic error). The persistent record is the Settings
+    "applied / not applied by the server" note and the Engine messages list.
+  - `notify` is also `false` for a line that already drives state (the TLS
+    rejection), so it no longer raises a generic banner next to its own
+    `tls-failed` one. The line stays in the list.
+  - Bare `error: …` lines (mqvpn's argument/startup errors, printed without
+    timestamp or level tag) are engine messages: level `error`, `notify`
+    `true`, `text` = the whole line.
+  - The mismatch banner names the chosen mode as "Redundant" when
+    `settings.redundant` is true (it requests `minrtt`; settings are locked
+    during a session, so the current value is the one used at connect).
 
 rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/2026-10-15-m2-sidecar-design.md`):
 - **Grounding corrected**: the bundled mqvpn is the commit in
@@ -474,22 +492,26 @@ and the reconnect delay has no IPC source.
      Emitted by libmqvpn after the tunnel is up whenever the client asked the
      server to use its scheduler (always, §8). `requested` in the event is
      the backend's own value, captured at connect.
-   Besides this grammar, `[WRN]`/`[ERR]` lines (with or without the `[lib] `
-   prefix) and the library's two redundant-mode INF lines
-   (`redundant mode: no path can carry the stream alone; …` → level `warn`,
-   code `redundant-paused`; `redundant mode: sending copies on every path
-   again` → level `info`, code `redundant-resumed`) become `engine-message`.
-   `text` is the message after the level tag with `[lib] ` removed;
-   `notify` is `false` when it starts with `[xquic]` (xquic's own diagnostics,
-   including routine close reports: list-only). This is independent of the
-   grammar above: a line may produce both (e.g. the TLS rejection also closes
-   the tunnel).
    Join: by interface name only. Handles are engine-assigned from a
    **monotonic counter and never reused** (a mid-session drop → re-add
    recovery allocates a fresh handle), so the handle is not used to attribute
    a path. The bundled build is pinned to a commit that carries `(<iface>)`
    (spec D6), so the handle-order fallback of earlier revisions is dropped.
    A path line whose iface is `?` or not a config `paths` member is ignored.
+   Besides this grammar, `[WRN]`/`[ERR]` lines (with or without the `[lib] `
+   prefix), bare `error: …` lines (printed by mqvpn's `main` without
+   timestamp or level tag → level `error`, `text` = the whole line) and the
+   library's two redundant-mode INF lines
+   (`redundant mode: no path can carry the stream alone; sending without copies`
+   → level `warn`,
+   code `redundant-paused`; `redundant mode: sending copies on every path
+   again` → level `info`, code `redundant-resumed`) become `engine-message`.
+   `text` is the message after the level tag with `[lib] ` removed;
+   `notify` is `false` when it starts with `[xquic]` (xquic's own diagnostics,
+   including routine close reports: list-only) or when the line is also one
+   of the grammar events above (the TLS rejection, which already ends in a
+   `tls-failed` error). The two parses are otherwise independent: a line may
+   produce both.
 4. Stats: tunnel-wide rates (`dlMbps`/`ulMbps`) and session totals come from
    the TUN device counters (`mqvpn0`, `/proc/net/dev`; `GetIfEntry2` on
    Windows), which count tunnel payload only. Per-path rates are the tunnel
@@ -530,10 +552,10 @@ active.
 | Paths cards: status dot/label | §11 mapping over `path-update` |
 | Use/Off segmented | `set_path_role` → confirmed by `path-update` |
 | Settings lock | `conn-state.conn` ∈ {`connecting`, `on`, `reconnecting`}: every Settings control and the Paths Use/Off control are disabled, and Settings shows "Disconnect to change settings." at the top |
-| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", anything else → the raw name |
+| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", anything else → the raw name; `<requested label>` is "Redundant" when `settings.redundant` (it requests `minrtt`). Both banners auto-dismiss after 8 s and are soft (a generic error may replace them) |
 | Settings "✓ applied by the server" | `serverScheduler` while connected, on the selected "How traffic is split" row: equal → "✓ applied by the server" (`--t2`); different → "not applied by the server" (`--orange`); unknown (`null`) or not connected → nothing |
 | Settings "Engine messages (N)" list | `Snapshot.messages` + `engine-message`; newest first; row = time `HH:MM:SS` from `epochMs`, level dot (error `--red`, warn `--orange`, info `--t2`), `text`; empty → "No messages." |
-| Engine message banners | `engine-message`: code `redundant-paused` → warn "Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can."; `redundant-resumed` → ok "Redundant resumed — sending copies on every connection again."; other with `notify: true` → error "mqvpn reported an error — see Engine messages in Settings." / warn "mqvpn reported a warning — see Engine messages in Settings.". The generic two never replace a banner that is currently shown |
+| Engine message banners | `engine-message`: code `redundant-paused` → warn "Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can."; `redundant-resumed` → ok "Redundant resumed — sending copies on every connection again."; other with `notify: true` → error "mqvpn reported an error — see Engine messages in Settings." / warn "mqvpn reported a warning — see Engine messages in Settings.". The generic two auto-dismiss after 8 s and fill an empty slot only, except that a generic error also replaces a generic warning or a scheduler banner; they never replace failover, reconnect, TLS, redundant or another generic error banner |
 | Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over |
 | Reconnect banner + countdown | `reconnect-pending` |
 | Stats Download/Upload charts + details | `stats-tick` — totals from `dlMbps`/`ulMbps`, one line per path from `perPath[].dlMbps`/`ulMbps` (60-sample ring, frontend) |
