@@ -3,7 +3,7 @@
 ## Overview
 A cross-platform desktop GUI for [mqvpn](https://github.com/mp0rta/mqvpn) — a multipath VPN (MASQUE / Multipath QUIC). The GUI targets both non-technical and technical users: plain language first, technical detail behind progressive disclosure. Visual language follows Apple Human Interface Guidelines (clarity, deference, restraint) while remaining cross-platform.
 
-Deliberate improvements over Speedify (the closest existing product): connection status is always visible (title-bar dot + banners — never a silent VPN drop); per-connection settings reduced to a single 3-way choice (Use / Backup / Off); no interrupting confirmation dialogs (banners only); advanced options collapsed by default.
+Deliberate improvements over Speedify (the closest existing product): connection status is always visible (title-bar dot + banners — never a silent VPN drop); per-connection settings reduced to a single 2-way choice (Use / Off); no interrupting confirmation dialogs (banners only); advanced options collapsed by default.
 
 ## About the Design Files
 `mqvpn GUI.dc.html` is a **design reference built in HTML** — a working prototype showing intended look and behavior. Do **not** ship it. Recreate it in a **Tauri v2 app (React + TypeScript frontend, Rust backend)**, following that stack's established patterns. Open the HTML file in a browser to inspect live behavior (connect demo, failover banner, theme toggle).
@@ -44,7 +44,7 @@ Spacing/radii: screen padding 20px; card radius 12px; primary button radius 10px
 Step label "Step N of 3" (11px/600 `--t2`) top-left. Bottom buttons: primary full-width accent; "Back" as `--fill` neutral button from step 2.
 - **Step 1 — value proposition.** Centered diagram (three colored lines — accent/green/orange — merging into an accent shield with checkmark), headline 22px/700 centered: "Several connections. / One steady, secure link." Three checkmark bullets (13px, green ✓): "Uses Wi‑Fi, Ethernet and Cellular at the same time for more speed" / "If one connection drops, the others take over instantly — calls and downloads keep going" / "All traffic is encrypted, end to end". Buttons: **Get Started**, text link "Skip setup".
 - **Step 2 — server.** Title "Connect to your server". Helper (13px `--t2`): "Your server admin gives you these two values. On your own server, run `mqvpn --genkey` to create a key." (inline code chip: mono 12px on `--fill`). Fields: "Server address" text input; "Access key" password input with Show/Hide text button. Card row with toggle: "Trust self-signed certificate" + caption "Only for test servers you own. Turn off once your server has a real certificate." Buttons: Back / **Continue**.
-- **Step 3 — connections.** Title "Your connections". Helper: "We found these on your device. **Use** carries traffic; **Backup** stays ready and takes over instantly if a connection fails. Change this anytime in Paths." Cards per detected interface (icon, name, `dev · network`, Use/Backup/Off segmented; unavailable interface at 55% opacity, no segmented control). Buttons: Back / **Finish Setup**.
+- **Step 3 — connections.** Title "Your connections". Helper: "We found these on your device. **Use** carries traffic; **Off** leaves a connection out. Change this anytime in Paths." Cards per detected interface (icon, name, `dev · network`, Use/Off segmented; unavailable interface at 55% opacity, no segmented control). Buttons: Back / **Finish Setup**.
 
 ### 2. Home
 Vertical, centered:
@@ -58,9 +58,9 @@ Vertical, centered:
 - Footer text button: "Server 203.0.113.10:443 Change" (→ Settings).
 
 ### 3. Paths
-Title "Paths". Helper: "**Use** carries your traffic. **Backup** stays ready and takes over instantly if a connection fails."
-Per-path card: 22px icon (stroke, path color) — Wi-Fi arcs / cellular bars / ethernet port; name 14px/600 + sub 11px `--t2` (`en0 · HomeNet-5G`, `pdp0 · LTE`, `en1 · No cable`); right: 8px status dot + 12px label. Status logic: unavailable → dot `--sep`, "Not connected", card 55% opacity, no controls; lost → `--red` "Lost"; connected & carrying traffic → `--green` "Active"; backup idle while connected → `--orange` "Standby"; role off → "Off"; else "Ready".
-When connected and role ≠ off: contribution bar + rate row (as Home). Then Use/Backup/Off segmented control (selected: `--card` bg + shadow; unselected: transparent, `--t2`).
+Title "Paths". Helper: "**Use** carries your traffic. If one connection fails, the others take over. **Off** leaves it out."
+Per-path card: 22px icon (stroke, path color) — Wi-Fi arcs / cellular bars / ethernet port; name 14px/600 + sub 11px `--t2` (`en0 · HomeNet-5G`, `pdp0 · LTE`, `en1 · No cable`); right: 8px status dot + 12px label. Status logic: unavailable → dot `--sep`, "Not connected", card 55% opacity, no controls; lost → `--red` "Lost"; connected & carrying traffic → `--green` "Active"; engine-reported standby → `--orange` "Standby"; role off → "Off"; else "Ready".
+When connected and role ≠ off: contribution bar + rate row (as Home). Then Use/Off segmented control (selected: `--card` bg + shadow; unselected: transparent, `--t2`).
 Path colors: Wi-Fi `--accent`, Cellular `--green`, Ethernet `--orange`.
 Dev builds only: dashed-border ghost button "Demo: simulate a Wi‑Fi drop" pinned to bottom (visible only while connected).
 
@@ -73,13 +73,13 @@ Title "Statistics".
 Title "Settings". Grouped cards with 11px uppercase section headers (`--t2`, letter-spacing 0.5px), rows divided by 1px `--sep`:
 - **SERVER**: Address (labeled input on `--fill`); Access key (password input + Show/Hide); toggle "Trust self-signed certificate" — caption "Only for test servers you own".
 - **PROTECTION**: toggle "Kill switch" — "If the VPN drops, block all traffic so nothing leaks" (default ON); toggle "Reconnect automatically" — "Retry every 5 seconds if the server is unreachable" (ON); toggle "Private DNS" — "Send name lookups through the tunnel (1.1.1.1) so they can't leak" (ON).
-- **ADVANCED** (collapsed by default; header is a button with rotating ▸ chevron): radio group "How traffic is split": "Balanced (recommended) — by each connection's capacity" (`wlb`, default) / "Lowest delay — always pick the fastest-responding path" (`minrtt`) / "Extra reliable — adds recovery data (experimental)" (`backup_fec`); toggle "IPv6 inside the tunnel" (ON).
+- **ADVANCED** (collapsed by default; header is a button with rotating ▸ chevron): radio group "How traffic is split": "Throughput (recommended) — by each connection’s capacity" (`wlb`, default) / "Low latency — always pick the fastest-responding path" (`minrtt`) / "Redundant — sends uploads on every connection at once; uses more data" (`minrtt` + `redundant`); toggle "IPv6 inside the tunnel" (ON).
 - Card-style button "Run setup assistant again" (accent text) → setup step 1.
 - Fine print centered: "mqvpn 0.5.0 · MASQUE over Multipath QUIC".
 
 ## Interactions & Behavior
 - **Connect sequence**: status subtitle steps through "Contacting server…" → "Verifying server identity…" → "Authenticating…" → "Bringing up secure tunnel…" (mock: 650ms each; real: driven by backend events, keep the same 4 user-visible phases) → Connected. On failure show a red banner with a plain-language reason and (if auto-reconnect on) retry countdown.
-- **Failover**: when a Use-path drops while connected, remaining paths absorb traffic immediately; orange banner "Wi‑Fi lost — traffic moved to Cellular instantly. Nothing was interrupted."; on recovery, green banner "Wi‑Fi is back — sharing traffic across both connections again." (auto-dismiss ~3.5s). Banners: floating card, top of content, 10px inset, radius 10, white 12.5px/500 text on `--orange`/`--green`, shadow `0 6px 18px rgba(0,0,0,0.25)`. **Never use modal dialogs for status changes.**
+- **Failover**: when a Use-path drops while connected, remaining paths absorb traffic immediately; orange banner "`<lost>` lost — traffic continues on `<remaining>`."; on recovery, green banner "`<path>` is back — sharing traffic across both connections again." (auto-dismiss ~3.5s). `<…>` is the connection's display name ("Ethernet", "Wi‑Fi"), or its interface name when two paths share a display name; several remaining names join with " and ". If no path remains, no failover banner is shown — the red reconnect banner takes over. Banners: floating card, top of content, 10px inset, radius 10, white 12.5px/500 text on `--orange`/`--green`, shadow `0 6px 18px rgba(0,0,0,0.25)`. **Never use modal dialogs for status changes.**
 - **Title-bar status dot**: gray `--t2` off, `--orange` connecting or degraded, `--green` connected. Mirror in tray icon.
 - Toggles/segmented/theme animate 0.15–0.4s ease; bars animate width 0.4s.
 - Buttons: hover brighten (`filter: brightness(1.06–1.08)`) or `--fill` bg for ghost buttons; inputs focus → 1px `--accent` border.
@@ -88,10 +88,10 @@ Title "Settings". Grouped cards with 11px uppercase section headers (`--t2`, let
 ## State Management
 Frontend store (mirror of mock's state machine):
 - `conn: 'off' | 'connecting' | 'on'`, `connStep`, `elapsed`
-- `paths[]: { id, name, dev, net, role: 'use'|'backup'|'off', avail, rate }`
+- `paths[]: { id, name, dev, net, role: 'use'|'off', avail, rate }`
 - `banner: { text, kind: 'warn'|'ok'|'error' } | null`
 - samples `dl[]`, `ul[]` (60 × 500ms), totals, latency
-- settings: `serverAddr`, `authKey`, `insecure`, `killSwitch`, `autoRe`, `dnsOn`, `dns`, `sched: 'wlb'|'minrtt'|'backup_fec'`, `ipv6`
+- settings: `serverAddr`, `authKey`, `insecure`, `killSwitch`, `autoRe`, `dnsOn`, `dns`, `sched: 'wlb'|'minrtt'`, `redundant`, `ipv6`
 - `theme`, `setupDone`, `screen`
 Backend (Rust) owns the mqvpn process/daemon and emits Tauri events: `conn-state`, `path-update`, `stats-tick`, `error`. Frontend invokes commands: `connect`, `disconnect`, `set_role`, `save_settings`. Settings persist to the mqvpn client config format (INI `[Server]/[Auth]/[Interface]/[Multipath]` sections — see the mqvpn README).
 

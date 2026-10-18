@@ -1,10 +1,43 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev5)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev6)
 
 Status: **draft for review** · Target: M2 (sidecar integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
 (the upstream mqvpn client-mode control IPC this backend consumes from Phase B).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/2026-10-15-m2-sidecar-design.md`):
+- **Grounding corrected**: the bundled mqvpn is the commit in
+  `scripts/mqvpn-pin` — mqvpn branch `feat/path-line-iface` merged with
+  `main` (post-v0.17.0; includes redundant mode #388 and scheduler
+  negotiation). rev5's claim that v0.17.0 negotiates the scheduler was wrong:
+  `request_server_scheduler` / `AllowClientScheduler` landed after the tag.
+- **Backup role removed** (D8): `PathRole = 'use' | 'off'`; a stored/incoming
+  `backup` loads as `use`. `pathRoles` defaults to `use` for every kind (no
+  cellular→backup default). §11 row 5 (backup ∧ active → "Standby") removed
+  and rows renumbered; an engine-reported `standby` still renders "Standby".
+  [GAP-2] (per-path roles in config) dropped. Phase C `set_path_role` stays
+  as future work with `use`/`off` only.
+- **Redundant mode** (D1): `AppSettings.redundant: boolean` (default
+  `false`); `scheduler` narrows to `'wlb' | 'minrtt'` (a stored `backup_fec`
+  loads as `wlb`). Config always emits `"redundant"` (§8).
+- §8: generated config also sets `tun_name: "mqvpn0"` and
+  `log_level: "info"`; GUI-only state (theme, setupDone) stays in the
+  frontend's localStorage because no §4 command carries it; the server must
+  allow client scheduler choice for it to affect downloads.
+- §7: close reason "connection closed" maps to `unreachable` (not `engine`):
+  libmqvpn never emits `MQVPN_ERR_TIMEOUT`, so ordinary loss of the server
+  arrives as "connection closed".
+- §9.1.3: path line is `path <handle> (<iface>) -> <status_label>` (U1, D6);
+  the join is by interface name, the handle-order fallback is dropped, and
+  lines with iface `?` are ignored.
+- §9.1.4: tunnel-wide rates and totals come from the TUN device counters
+  (`mqvpn0`); per-path rates from NIC counters (the overcount caveat applies
+  to those only).
+- §10: title dot degraded = a `use` path that was active this session and is
+  no longer active (interface down or status not active); failover banner
+  copy = the D7 templates, and no banner when no path remains (the reconnect
+  banner takes over).
 
 rev4 → rev5 (re-grounded on mqvpn main, v0.17.0, 2026-10-14):
 - Grounding bumped to v0.17.0 / callback ABI 3; the four parsed log lines
@@ -63,7 +96,10 @@ backend (`src-tauri/`) of mqvpn-desktop. The frontend never talks to the mqvpn
 process directly; everything crosses this boundary.
 
 Grounding: written against mqvpn v0.17.0 (`libmqvpn.h`, callback ABI 3) and
-`mqvpn/docs/control-api.md`. Where the GUI needs something mqvpn does not
+`mqvpn/docs/control-api.md`; the bundled M2 binary is the pinned commit in
+`scripts/mqvpn-pin` — mqvpn branch `feat/path-line-iface` merged with `main`
+(post-v0.17.0: scheduler negotiation, redundant mode, interface name in the
+path line). Where the GUI needs something mqvpn does not
 provide today, the item is marked **[GAP]** with the planned resolution in the
 companion document.
 
@@ -117,7 +153,7 @@ export type ConnPhase =
   | 'authenticating'  // libmqvpn AUTHENTICATING
   | 'tunnelSetup';    // libmqvpn TUNNEL_READY
 
-export type PathRole = 'use' | 'backup' | 'off';
+export type PathRole = 'use' | 'off'; // a stored/incoming 'backup' loads as 'use'
 
 /** Mirrors mqvpn_path_status_t (libmqvpn.h). */
 export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed';
@@ -157,9 +193,10 @@ export interface AppSettings {
   autoReconnect: boolean;    // reconnect_interval fixed at 5 s (UI copy says so)
   dnsOn: boolean;
   dns: string;               // "1.1.1.1"
-  scheduler: 'wlb' | 'minrtt' | 'backup_fec';
+  scheduler: 'wlb' | 'minrtt'; // a stored 'backup_fec' loads as 'wlb'
+  redundant: boolean;        // duplicate upload UDP on every path (default false)
   ipv6: boolean;             // [GAP-1] → companion §7.3
-  pathRoles: Record<string, PathRole>; // ifname → role  [GAP-2] → companion §7.2
+  pathRoles: Record<string, PathRole>; // ifname → role
 }
 
 export interface Snapshot {
@@ -199,7 +236,7 @@ generates, so GUI-managed sessions never see the empty path name that
 
 - **Phase A/B** (`sidecar-log`, or `control-socket` without the
   `set_path_role` capability): role is persisted and reflected in
-  `path-update`; **membership** (`off` ⇄ use/backup) applies at next connect;
+  `path-update`; **membership** (`off` ⇄ `use`) applies at next connect;
   the engine's traffic placement is unchanged until then. The UI renders the
   desired role (see §11 approximation note).
 - **Phase C** (`set_path_role` capability present): additionally applied live
@@ -284,13 +321,17 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 | `invalid-settings` | (pre-flight) | "Server address and access key are required." |
 | `elevation-denied` | pkexec/UAC non-zero | "mqvpn needs administrator access to create the tunnel." |
 | `spawn-failed` | exec error | "Couldn't start the VPN engine." |
-| `unreachable` | MQVPN_ERR_TIMEOUT | "Can't reach the server. Check the address and your connection." |
+| `unreachable` | MQVPN_ERR_TIMEOUT, MQVPN_ERR_CLOSED ("connection closed") | "Can't reach the server. Check the address and your connection." |
 | `tls-failed` | MQVPN_ERR_TLS | "The server's identity couldn't be verified." |
 | `auth-failed` | MQVPN_ERR_AUTH | "The access key was rejected. Check it with your server admin." |
 | `protocol` | MQVPN_ERR_PROTOCOL | "The server doesn't support this version of mqvpn." |
 | `engine` | MQVPN_ERR_ENGINE and all unmapped values | "The VPN engine hit an internal error." |
 | `ipc-lost` | control channel EOF / health check | "Lost contact with the VPN engine." |
 | `config-io` | settings write failed | "Couldn't save settings." |
+
+`MQVPN_ERR_CLOSED` maps to `unreachable` rather than `engine`: libmqvpn never
+emits `MQVPN_ERR_TIMEOUT`, so ordinary loss of the server (and a failed first
+connect) arrives as the close reason "connection closed".
 
 Every `mqvpn_error_t` value maps to exactly one code (default `engine`), so
 new library errors cannot break the mapping. `detail` carries the raw error
@@ -303,12 +344,12 @@ One persisted store, backend-owned:
 - Linux: `$XDG_CONFIG_HOME/mqvpn-desktop/settings.json` (user-readable only)
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
-It holds `AppSettings` (including `authKey` and `pathRoles`) plus GUI-only
-state (theme, setupDone). The mqvpn client config file is a **transient
+It holds `AppSettings` (including `authKey` and `pathRoles`). GUI-only state
+(theme, setupDone) stays in the frontend's `localStorage`: no §4 command
+carries it. The mqvpn client config file is a **transient
 artifact generated at `connect` time** from `AppSettings`, passed to the
 spawned process, and not treated as a settings source. JSON format is used
-(mqvpn auto-detects it) because the [GAP-2] role syntax extends the JSON
-`paths` array naturally; the INI surface would work equally today.
+(mqvpn auto-detects it); the INI surface would work equally.
 Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 
 | AppSettings | default | mqvpn client JSON key |
@@ -319,8 +360,10 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn` |
-| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — v0.17.0 negotiates per connection; the server may decline (`AllowClientScheduler` off), in which case the server's choice wins silently. The effective scheduler is readable via companion §5.2 `tunnel.scheduler` (Phase B); no GUI surface for it yet. |
-| `pathRoles` | by kind: wifi/ethernet/other → `use`, cellular → `backup` (matches the mock; metered links don't carry by default) | `paths`: use/backup members; roles per [GAP-2] once available |
+| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — the bundled mqvpn (post-v0.17.0 `main`) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = on`), otherwise the server's choice wins silently (uploads still follow the client's). The effective scheduler is readable via companion §5.2 `tunnel.scheduler` (Phase B); no GUI surface for it yet. |
+| `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; no RedundantPorts). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`. |
+| `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
+| — | — | `tun_name: "mqvpn0"`, `log_level: "info"` (fixed; the GUI reads the TUN counters by name and parses `[INF]` lines, §9.1) |
 | `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
 
 \* The mock's demo default is `true`; the shipped default is `false`
@@ -329,10 +372,11 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 All fields apply at next connect. `role: 'off'` paths are excluded from the
 generated `paths` array.
 
-**[GAP-1] `ipv6`** and **[GAP-2] path roles** are upstream config additions;
-syntax and semantics are single-homed in the companion document (§7.3, §7.2 —
-role tokens there are `available`/`standby`; the GUI's `use`/`backup`/`off`
-is presentation vocabulary).
+**[GAP-1] `ipv6`** is an upstream config addition; syntax and semantics are
+single-homed in the companion document (§7.3). **[GAP-2] path roles** is
+**dropped (2026-10-18): the GUI no longer offers Backup**; the companion's
+§7.1/§7.2 remain as an upstream proposal that mqvpn-desktop no longer
+needs.
 
 ## 9. Backend ⇄ mqvpn process (M2 architecture)
 
@@ -370,28 +414,26 @@ and the reconnect delay has no IPC source.
    Phase A — this table is the single home for the grammar):
    - `state: <OLD> → <NEW>` — authoritative `conn-state` transitions
      (UTF-8 arrow; the path line below uses ASCII `->`)
-   - `path <handle> -> <status_label>` — per-path status (`path-update`).
-     `status_label` may also be `unknown`; the parser maps it to `null`.
+   - `path <handle> (<iface>) -> <status_label>` — per-path status
+     (`path-update`). Labels are lowercase on every platform; `status_label`
+     may also be `unknown`, which the parser maps to `null`. `<iface>` is `?`
+     when the engine cannot name the interface; such lines are ignored. The
+     interface-name form is mqvpn upstream change U1, implemented on mqvpn
+     branch `feat/path-line-iface` (companion §11).
    - `reconnect scheduled in <N> seconds` → `reconnect-pending`
    - `tunnel closed: <reason>` → `ApiError.detail` / code mapping (§7)
-   Handle↔ifname join: handles are engine-assigned from a **monotonic
-   counter and never reused** — at session start they are 0..n-1 in config
-   order, but a mid-session drop → re-add recovery (the common carrier-loss
-   route) allocates a fresh handle, so config-order mapping breaks exactly
-   in the failover-recovery scenario. The stability ask therefore also asks
-   to **extend this line with the interface name**
-   (`path <handle> (<iface>) -> <status_label>`), which removes the join
-   assumption entirely. Until that lands: handles ≥ n are unattributed —
-   when one appears, the backend clears the attributed status of any config
-   path whose last known status was `closed` (so no stale "Lost" survives a
-   recovery), and affected paths render from interface state alone
-   (§11 rows 1/7), approximate until Phase B's `get_paths` provides the
-   authoritative handle↔name join.
-4. Stats: per-path rates fall back to OS interface counters
-   (`/proc/net/dev`, `GetIfEntry2`) for `paths`-member interfaces.
-   **Caveat:** these count all traffic on the interface (LAN, QUIC overhead,
-   non-VPN), not tunnel payload — rates and session totals overcount on
-   shared links. `latencyMs`/`lossPct` are `null` (UI renders "—").
+   Join: by interface name only. Handles are engine-assigned from a
+   **monotonic counter and never reused** (a mid-session drop → re-add
+   recovery allocates a fresh handle), so the handle is not used to attribute
+   a path. The bundled build is pinned to a commit that carries `(<iface>)`
+   (spec D6), so the handle-order fallback of earlier revisions is dropped.
+   A path line whose iface is `?` or not a config `paths` member is ignored.
+4. Stats: tunnel-wide rates (`dlMbps`/`ulMbps`) and session totals come from
+   the TUN device counters (`mqvpn0`, `/proc/net/dev`; `GetIfEntry2` on
+   Windows), which count tunnel payload only. Per-path rates fall back to the
+   OS counters of the `paths`-member NICs. **Caveat (per-path only):** these
+   count all traffic on the interface (LAN, QUIC overhead, non-VPN), not
+   tunnel payload — per-path rates overcount on shared links. `latencyMs`/`lossPct` are `null` (UI renders "—").
 5. Health: helper/child exit → `conn-state 'off'` + mapped error or
    `backend-error(ipc-lost)`.
 
@@ -412,7 +454,7 @@ active.
 
 | Mock element (design README) | API source |
 |---|---|
-| Title-bar status dot | `conn-state.conn` (+ degraded: any `use` path not `active` while `on`, from `path-update`) |
+| Title-bar status dot | `conn-state.conn` (+ degraded: while `on`, a `use` path that was `active` earlier this session and is no longer active — interface down or status not `active` — from `path-update`; a path that never became active does not count) |
 | Tray icon + Connect/Disconnect menu (M3) | same sources as title dot; menu → `connect`/`disconnect` |
 | Home connect button / status title | `conn-state` |
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |
@@ -420,8 +462,8 @@ active.
 | ↓/↑ Mbps cards | `stats-tick.dlMbps/ulMbps` |
 | "Using N of M connections" + bars | `stats-tick.perPath` — carrying = `dlMbps + ulMbps > 1`; share = path rate / total |
 | Paths cards: status dot/label | §11 mapping over `path-update` |
-| Use/Backup/Off segmented | `set_path_role` → confirmed by `path-update` |
-| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule; copy frontend-owned) |
+| Use/Off segmented | `set_path_role` → confirmed by `path-update` |
+| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over |
 | Reconnect banner + countdown | `reconnect-pending` |
 | Stats chart/details | `stats-tick` (60-sample ring, frontend) |
 | Settings rows | `get_settings` / `save_settings` |
@@ -439,10 +481,9 @@ Evaluated top-down per path; first match wins:
 | 1 | `interfaces[ifname].up == false` | "Not connected" (dimmed) |
 | 2 | `role == 'off'` | "Off" |
 | 3 | `status ∈ {degraded, closed}` (interface up) | "Lost" |
-| 4 | `on` ∧ `status == 'standby'` | "Standby" |
-| 5 | `on` ∧ `status == 'active'` ∧ `role == 'backup'` | "Standby" *(pre-Phase-C approximation — engine reports `active` for backup-role paths until `set_path_role` exists; exact from Phase C)* |
-| 6 | `on` ∧ `status == 'active'` | "Active" |
-| 7 | otherwise (`pending`, or session not on) | "Ready" |
+| 4 | `on` ∧ `status == 'standby'` | "Standby" *(engine-reported only; the GUI has no Backup role)* |
+| 5 | `on` ∧ `status == 'active'` | "Active" |
+| 6 | otherwise (`pending`, or session not on) | "Ready" |
 
 Real causes behind row 3: `degraded` = transport failing while the link is
 up (retry/backoff in progress); `closed` with the interface up = retries
