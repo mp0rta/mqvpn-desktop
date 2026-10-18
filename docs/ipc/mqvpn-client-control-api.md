@@ -1,4 +1,4 @@
-# mqvpn Client-Mode Control API — Design Proposal (v1, rev5)
+# mqvpn Client-Mode Control API — Design Proposal (v1, rev6)
 
 Status: **draft — to be proposed upstream** (target repo: `mp0rta/mqvpn`,
 eventually as `docs/control-api-client.md` + implementation)
@@ -8,6 +8,18 @@ Written against mqvpn v0.17.0 (`libmqvpn.h` callback ABI 3,
 
 <details><summary>Revision changelog — remove at merge</summary>
 
+rev5 → rev6 (M2 sidecar decisions, 2026-10-18):
+- §11 Phase A: the per-path status line `path <handle> (<iface>) -> <status_label>`
+  is implemented on mqvpn branch `feat/path-line-iface` (pending merge after
+  v0.18.0; no PR number yet). `<iface>` is `?` when unknown; status labels
+  are lowercase on every platform.
+- §7.1/§7.2 (and §5.6 role terms): mqvpn-desktop dropped the Backup role
+  (2026-10-18) and no longer needs per-path roles ([GAP-2] dropped). The
+  sections stay as an upstream proposal.
+- Scheduler negotiation (`RequestServerScheduler`/`AllowClientScheduler`)
+  landed on mqvpn `main` after v0.17.0, not in the tag; rev5's wording that
+  v0.17.0 negotiates it is corrected in the §5.2 note.
+
 rev4 → rev5 (re-grounded on mqvpn main, v0.17.0, 2026-10-14):
 - Grounding bumped v0.15.1 → v0.17.0 / callback ABI 2 → 3. Re-verified on
   main: control socket is still server-only, no role API, no `unix:` support
@@ -16,7 +28,7 @@ rev4 → rev5 (re-grounded on mqvpn main, v0.17.0, 2026-10-14):
 - §3.3 added: sidecar operation (socket path/ownership handoff via
   `--control-socket-owner`, ready log line, residue sweep). §3.1 scoped to
   daemon mode.
-- §5.2: `tunnel` gains `scheduler` — v0.17.0 negotiates the scheduler per
+- §5.2: `tunnel` gains `scheduler` — mqvpn `main` after v0.17.0 negotiates the scheduler per
   connection (`RequestServerScheduler`/`AllowClientScheduler`) and reports
   the effective one in `mqvpn_tunnel_info_t` (ABI 3).
 
@@ -214,7 +226,7 @@ are no-ops for consumers.
 | `state` | string | `idle` \| `connecting` \| `authenticating` \| `tunnel_ready` \| `established` \| `reconnecting` \| `closed`. Labels only — this API ships no raw enum values (§10). |
 | `state_since_sec` | uint64 | Seconds in the current state (getter: §7.4) |
 | `server` | string | Configured server endpoint (as configured; no DNS re-resolution) |
-| `tunnel` | object \| null | From `mqvpn_tunnel_info_t`; `null` unless a tunnel config has been received this session. `assigned_ip6` null when `has_v6 == 0`. `tunnel.scheduler` = the server's effective scheduler for this connection (ABI 3, v0.17.0 negotiation); `null` when `has_server_scheduler == 0` (older server). |
+| `tunnel` | object \| null | From `mqvpn_tunnel_info_t`; `null` unless a tunnel config has been received this session. `assigned_ip6` null when `has_v6 == 0`. `tunnel.scheduler` = the server's effective scheduler for this connection (ABI 3; scheduler negotiation on `main` after v0.17.0); `null` when `has_server_scheduler == 0` (older server). |
 
 ### 5.3 `get_stats`
 
@@ -291,6 +303,8 @@ alive), same IPC.
 
 Sets the **desired role** of a path slot; requires the new core API (§7.1).
 
+mqvpn-desktop no longer needs the `standby`/Backup role (2026-10-18); its GUI uses `available` (Use) and `off` only.
+
 | role | Wire mechanism (draft-21 / RFC-track multipath) | Meaning | GUI term |
 |---|---|---|---|
 | `available` | PATH_STATUS: Available (`xqc_conn_mark_path_available`) | Carries traffic under the scheduler's policy | Use |
@@ -361,6 +375,8 @@ object per event, until either side closes:
 
 ### 7.1 `mqvpn_client_set_path_role`
 
+> mqvpn-desktop no longer needs this (2026-10-18): the GUI dropped the Backup role and offers only Use / Off. Kept as an upstream proposal.
+
 ```c
 typedef enum {
     MQVPN_PATH_ROLE_AVAILABLE = 0,
@@ -397,6 +413,8 @@ Behavioral requirements (implementation detail belongs to the PR):
 
 ### 7.2 Config: per-path roles
 
+> mqvpn-desktop no longer needs this (2026-10-18; [GAP-2] dropped): the GUI offers only Use / Off, and Off is simply omission from `paths`. Kept as an upstream proposal.
+
 ```json
 "paths": ["eth0", {"iface":"wlan0","role":"standby"}]
 ```
@@ -409,7 +427,7 @@ Path = wlan0, role=standby
 Valid `role` tokens: `available` (default), `standby`. (`off` is not a
 config token — an "off" path is simply omitted from `paths`; the GUI owns
 that translation.) String/bare entries keep today's semantics. Additive for
-both loaders. Resolves mqvpn-desktop [GAP-2].
+both loaders. Formerly resolved mqvpn-desktop [GAP-2] (dropped).
 
 ### 7.3 Config: client `ipv6` knob
 
@@ -468,7 +486,7 @@ Command namespaces stay disjoint where semantics differ (`get_state` vs
 
 | Phase | Upstream scope |
 |---|---|
-| A | Nothing upstream except a **stability declaration** for the client stderr log lines mqvpn-desktop parses meanwhile — the four line formats enumerated in `gui-backend-api.md` §9.1 (state transition, per-path status, reconnect schedule, tunnel closed), pasted verbatim into the upstream issue when filed — plus one line **extension**: the per-path status line should carry the interface name (`path <handle> (<iface>) -> <status_label>`), because the handle alone cannot be joined to an interface after mid-session path recovery (handles are monotonic, never reused). |
+| A | Nothing upstream except a **stability declaration** for the client stderr log lines mqvpn-desktop parses meanwhile — the four line formats enumerated in `gui-backend-api.md` §9.1 (state transition, per-path status, reconnect schedule, tunnel closed), pasted verbatim into the upstream issue when filed — plus one line **extension**: the per-path status line carries the interface name (`path <handle> (<iface>) -> <status_label>`), because the handle alone cannot be joined to an interface after mid-session path recovery (handles are monotonic, never reused). `<iface>` is `?` when unknown; status labels are lowercase on every platform (Windows used to print uppercase). **Implemented on mqvpn branch [`feat/path-line-iface`](https://github.com/mp0rta/mqvpn/tree/feat/path-line-iface), pending merge after v0.18.0** (no PR number yet); the desktop build pins a merge of that branch with `main`. |
 | B | `[Control]` client-mode listener (`unix:` scheme + parser change §3.2); commands §5.1–5.5; capability `client_control_v1`. Linux first; Windows named pipe next. Core: only §7.4 getters. |
 | C | §5.6 `set_path_role` + §7.1 core API + §7.2/§7.3 config keys; capability `set_path_role`. |
 | D | Daemon mode: process outlives sessions; adds `connect` (capability `session_control`) and `watch` (§6, capability `watch`). |
