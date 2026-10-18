@@ -100,11 +100,15 @@ test('scheduler labels: known names friendly, others raw', () => {
 });
 const sch = (server: string | null, requested: SchedulerStatus['requested'] = 'wlb'): SchedulerStatus => ({ requested, server });
 test('scheduler banner: unreported, mismatch, match', () => {
-  assert.deepEqual(schedulerBanner(sch(null)), { kind: 'warn', text: "The server doesn't report its traffic mode — your choice may only affect uploads." });
-  assert.deepEqual(schedulerBanner(sch('minrtt')), { kind: 'warn', text: "The server kept Low latency — your Throughput setting isn't applied. Check AllowClientScheduler on the server." });
-  assert.equal(schedulerBanner(sch('backup_fec', 'minrtt'))?.text, "The server kept backup_fec — your Low latency setting isn't applied. Check AllowClientScheduler on the server.");
-  assert.equal(schedulerBanner(sch('wlb')), null);
-  assert.equal(schedulerBanner(null), null);
+  assert.deepEqual(schedulerBanner(sch(null), false), { kind: 'warn', soft: true, text: "The server doesn't report its traffic mode — your choice may only affect uploads." });
+  assert.deepEqual(schedulerBanner(sch('minrtt'), false), { kind: 'warn', soft: true, text: "The server kept Low latency — your Throughput setting isn't applied. Check AllowClientScheduler on the server." });
+  assert.equal(schedulerBanner(sch('backup_fec', 'minrtt'), false)?.text, "The server kept backup_fec — your Low latency setting isn't applied. Check AllowClientScheduler on the server.");
+  assert.equal(schedulerBanner(sch('wlb'), false), null);
+  assert.equal(schedulerBanner(null, false), null);
+});
+test('scheduler banner names Redundant when that mode was chosen (it requests minrtt)', () => {
+  assert.equal(schedulerBanner(sch('wlb', 'minrtt'), true)?.text, "The server kept Throughput — your Redundant setting isn't applied. Check AllowClientScheduler on the server.");
+  assert.equal(schedulerBanner(sch('minrtt', 'minrtt'), true), null);
 });
 test('scheduler applied note: true / false / unknown', () => {
   assert.deepEqual([sch('wlb'), sch('minrtt'), sch(null), null].map(schedulerApplied), [true, false, null, null]);
@@ -115,12 +119,26 @@ test('redundant notices are curated banners that replace whatever is shown', () 
   assert.deepEqual(engineBanner(msg({ code: 'redundant-paused' }), shown), { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' });
   assert.deepEqual(engineBanner(msg({ level: 'info', code: 'redundant-resumed' }), shown), { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' });
 });
-test('generic engine banners: by level, never over a shown banner, never for xquic or info', () => {
-  assert.deepEqual(engineBanner(msg(), null), { kind: 'warn', text: 'mqvpn reported a warning — see Engine messages in Settings.' });
+test('generic engine banners: by level; warnings are soft (replaceable), errors are not', () => {
+  assert.deepEqual(engineBanner(msg(), null), { kind: 'warn', soft: true, text: 'mqvpn reported a warning — see Engine messages in Settings.' });
   assert.deepEqual(engineBanner(msg({ level: 'error' }), null), { kind: 'error', text: 'mqvpn reported an error — see Engine messages in Settings.' });
-  assert.equal(engineBanner(msg(), shown), null);
   assert.equal(engineBanner(msg({ notify: false }), null), null);
   assert.equal(engineBanner(msg({ level: 'info' }), null), null);
+});
+test('generic priority: nothing generic replaces a hard banner; an error replaces a soft one', () => {
+  const failover: Banner = { kind: 'warn', text: 'Wi-Fi lost — traffic continues on Cellular.' };
+  const reconnect: Banner = { kind: 'error', text: 'Server unreachable — retrying in 3s' };
+  const genericErr = engineBanner(msg({ level: 'error' }), null)!;
+  const genericWarn = engineBanner(msg(), null)!;
+  const scheduler = schedulerBanner(sch(null), false)!;
+  for (const hard of [shown, failover, reconnect, genericErr]) {
+    assert.equal(engineBanner(msg(), hard), null);
+    assert.equal(engineBanner(msg({ level: 'error' }), hard), null);
+  }
+  for (const soft of [genericWarn, scheduler]) {
+    assert.equal(engineBanner(msg(), soft), null);
+    assert.deepEqual(engineBanner(msg({ level: 'error' }), soft), genericErr);
+  }
 });
 test('clock is local HH:MM:SS, zero padded', () => {
   assert.equal(fmtClock(new Date(2026, 9, 19, 3, 5, 9).getTime()), '03:05:09');

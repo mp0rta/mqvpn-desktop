@@ -35,30 +35,33 @@
 {/snippet}
 
 {#snippet radio(selected: boolean, patch: Partial<Settings>, label: string, dim: string)}
-  <button
-    class="btn-text"
-    disabled={locked}
-    onclick={() => setSettings(patch)}
-    style="display: flex; align-items: flex-start; gap: 10px; padding: 2px 0; text-align: left"
-  >
-    <span
-      style="width: 16px; height: 16px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px"
-      style:border="1.5px solid {selected ? 'var(--accent)' : 'var(--t2)'}"
+  <div>
+    <button
+      class="btn-text"
+      disabled={locked}
+      onclick={() => setSettings(patch)}
+      style="display: flex; align-items: flex-start; gap: 10px; padding: 2px 0; text-align: left; width: 100%"
     >
       <span
-        style="width: 8px; height: 8px; border-radius: 50%"
-        style:background={selected ? 'var(--accent)' : 'transparent'}
-      ></span>
-    </span>
-    <span style="font-size: 12.5px; color: var(--text); line-height: 1.4"
-      >{label} <span style="color: var(--t2)">{dim}</span>
-      {#if selected && applied !== null}
-        <span style="display: block; font-size: 11px; margin-top: 2px" style:color={applied ? 'var(--t2)' : 'var(--orange)'}>
-          {applied ? '✓ applied by the server' : 'not applied by the server'}
-        </span>
-      {/if}</span
-    >
-  </button>
+        style="width: 16px; height: 16px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px"
+        style:border="1.5px solid {selected ? 'var(--accent)' : 'var(--t2)'}"
+      >
+        <span
+          style="width: 8px; height: 8px; border-radius: 50%"
+          style:background={selected ? 'var(--accent)' : 'transparent'}
+        ></span>
+      </span>
+      <span style="font-size: 12.5px; color: var(--text); line-height: 1.4"
+        >{label} <span style="color: var(--t2)">{dim}</span></span
+      >
+    </button>
+    <!-- outside the button: stays at full strength while the controls are locked -->
+    {#if selected && applied !== null}
+      <div style="font-size: 11px; margin: 1px 0 0 26px" style:color={applied ? 'var(--t2)' : 'var(--orange)'}>
+        {applied ? '✓ applied by the server' : 'not applied by the server'}
+      </div>
+    {/if}
+  </div>
 {/snippet}
 
 {#snippet disclosure(label: string, open: boolean, ontoggle: () => void)}

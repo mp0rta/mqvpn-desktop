@@ -126,14 +126,15 @@ export const settingsLocked = (conn: ConnState): boolean =>
 export const schedulerLabel = (name: string): string =>
   name === 'wlb' ? 'Throughput' : name === 'minrtt' ? 'Low latency' : name;
 
-/** null = nothing to warn about (the server applied the request, or hasn't reported yet). */
-export function schedulerBanner(st: SchedulerStatus | null): Banner | null {
+/** null = nothing to warn about (the server applied the request, or hasn't reported yet). Redundant requests minrtt, so it needs `redundant` to be named. */
+export function schedulerBanner(st: SchedulerStatus | null, redundant: boolean): Banner | null {
   if (!st || st.server === st.requested) return null;
   if (st.server === null)
-    return { kind: 'warn', text: "The server doesn't report its traffic mode — your choice may only affect uploads." };
+    return { kind: 'warn', soft: true, text: "The server doesn't report its traffic mode — your choice may only affect uploads." };
   return {
     kind: 'warn',
-    text: `The server kept ${schedulerLabel(st.server)} — your ${schedulerLabel(st.requested)} setting isn't applied. Check AllowClientScheduler on the server.`,
+    soft: true,
+    text: `The server kept ${schedulerLabel(st.server)} — your ${redundant ? 'Redundant' : schedulerLabel(st.requested)} setting isn't applied. Check AllowClientScheduler on the server.`,
   };
 }
 
@@ -141,16 +142,21 @@ export function schedulerBanner(st: SchedulerStatus | null): Banner | null {
 export const schedulerApplied = (st: SchedulerStatus | null): boolean | null =>
   st && st.server !== null ? st.server === st.requested : null;
 
-/** Banner for an engine message, or null for list-only. Generic ones never replace a banner already shown. */
+/**
+ * Banner for an engine message, or null for list-only. Generic ones (warn/error) fill an empty slot only;
+ * a generic error may also replace a soft banner (generic warning, scheduler) so one warning can't hide later errors.
+ */
 export function engineBanner(m: EngineMessage, shown: Banner | null): Banner | null {
   if (m.code === 'redundant-paused')
     return { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' };
   if (m.code === 'redundant-resumed')
     return { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' };
-  if (!m.notify || shown || m.level === 'info') return null;
+  if (!m.notify || m.level === 'info' || (shown && !(m.level === 'error' && shown.soft))) return null;
+  const error = m.level === 'error';
   return {
     kind: m.level,
-    text: `mqvpn reported ${m.level === 'error' ? 'an error' : 'a warning'} — see Engine messages in Settings.`,
+    ...(error ? {} : { soft: true }),
+    text: `mqvpn reported ${error ? 'an error' : 'a warning'} — see Engine messages in Settings.`,
   };
 }
 

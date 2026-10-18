@@ -56,8 +56,13 @@ pub fn parse_line(line: &str) -> Option<LogEvent> {
         .map(|r| LogEvent::TunnelClosed { reason: r.trim().into() })
 }
 
-/// Every `[WRN]`/`[ERR]` line plus the two redundant-mode notices, for the Engine messages list.
+/// Every `[WRN]`/`[ERR]` line, bare `error: …` line and the two redundant-mode notices, for the Engine messages list.
 pub fn engine_message(line: &str, now_ms: i64) -> Option<EngineMessage> {
+    // main.c prints argument/startup errors with fprintf(stderr): no timestamp, no level tag.
+    let bare = line.trim();
+    if bare.starts_with("error: ") {
+        return Some(EngineMessage { epoch_ms: now_ms, level: MsgLevel::Error, text: bare.into(), code: None, notify: true });
+    }
     let rest = line.split_once(' ')?.1;
     let (level, text) = if let Some(t) = rest.strip_prefix("[WRN] ") {
         (MsgLevel::Warn, t)
@@ -76,9 +81,9 @@ pub fn engine_message(line: &str, now_ms: i64) -> Option<EngineMessage> {
     } else {
         return None;
     };
-    Some(EngineMessage {
-        epoch_ms: now_ms, level, text: text.into(), code: code.map(Into::into), notify: !text.starts_with("[xquic]"),
-    })
+    // xquic diagnostics are list-only; a line that also drives state (the cert rejection) already has its own banner.
+    let notify = !text.starts_with("[xquic]") && parse_line(line).is_none();
+    Some(EngineMessage { epoch_ms: now_ms, level, text: text.into(), code: code.map(Into::into), notify })
 }
 
 pub fn engine_state(name: &str) -> Option<(ConnState, Option<ConnPhase>)> {
@@ -162,10 +167,21 @@ mod tests {
         assert!(!msg("[WRN] [lib] [xquic] retry").unwrap().notify);
     }
     #[test] fn engine_message_redundant_notices_carry_codes() {
-        let p = msg("[INF] [lib] redundant mode: no path can carry the stream alone; copies paused").unwrap();
+        let p = msg("[INF] [lib] redundant mode: no path can carry the stream alone; sending without copies").unwrap();
         assert_eq!((p.level, p.code.as_deref(), p.notify), (MsgLevel::Warn, Some("redundant-paused"), true));
         let r = msg("[INF] [lib] redundant mode: sending copies on every path again").unwrap();
         assert_eq!((r.level, r.code.as_deref(), r.text.as_str()), (MsgLevel::Info, Some("redundant-resumed"), "redundant mode: sending copies on every path again"));
+    }
+    #[test] fn engine_message_skips_banner_for_lines_that_are_also_events() {
+        // the cert rejection already surfaces as the tls-failed error; it stays in the list
+        let m = msg("[ERR] [lib] TLS certificate verification failed").unwrap();
+        assert_eq!((m.level, m.text.as_str(), m.notify), (MsgLevel::Error, "TLS certificate verification failed", false));
+    }
+    #[test] fn engine_message_takes_bare_error_lines() {
+        // main.c prints these with fprintf(stderr), no timestamp or level tag
+        let m = engine_message("error: expected HOST:PORT, got 'x'\n", 7).unwrap();
+        assert_eq!((m.level, m.text.as_str(), m.code, m.notify, m.epoch_ms), (MsgLevel::Error, "error: expected HOST:PORT, got 'x'", None, true, 7));
+        assert_eq!(engine_message("errors: none", 7), None);
     }
     #[test] fn engine_message_ignores_other_lines() {
         for l in ["[INF] state: IDLE → CONNECTING", "[INF] [lib] server scheduler: wlb (requested wlb)", "[DBG] [lib] x", "garbage"] {
