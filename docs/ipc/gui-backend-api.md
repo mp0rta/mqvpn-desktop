@@ -32,8 +32,8 @@ rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/20
   the join is by interface name, the handle-order fallback is dropped, and
   lines with iface `?` are ignored.
 - §9.1.4: tunnel-wide rates and totals come from the TUN device counters
-  (`mqvpn0`); per-path rates from NIC counters (the overcount caveat applies
-  to those only).
+  (`mqvpn0`); per-path rates split that total by each NIC's share of the
+  `paths`-member NIC counters, so the per-path values always sum to the total.
 - §10: title dot degraded = a `use` path that was active this session and is
   no longer active (interface down or status not active); failover banner
   copy = the D7 templates, and no banner when no path remains (the reconnect
@@ -430,10 +430,14 @@ and the reconnect delay has no IPC source.
    A path line whose iface is `?` or not a config `paths` member is ignored.
 4. Stats: tunnel-wide rates (`dlMbps`/`ulMbps`) and session totals come from
    the TUN device counters (`mqvpn0`, `/proc/net/dev`; `GetIfEntry2` on
-   Windows), which count tunnel payload only. Per-path rates fall back to the
-   OS counters of the `paths`-member NICs. **Caveat (per-path only):** these
-   count all traffic on the interface (LAN, QUIC overhead, non-VPN), not
-   tunnel payload — per-path rates overcount on shared links. `latencyMs`/`lossPct` are `null` (UI renders "—").
+   Windows), which count tunnel payload only. Per-path rates are the tunnel
+   total split by each `paths`-member NIC's share of the summed NIC counters
+   (per direction; 0 when no member NIC moved bytes), so they always sum to
+   the total. The NIC counters themselves are only the split key: they also
+   count QUIC overhead, the ACKs of the other direction, LAN and non-VPN
+   traffic, which would otherwise make a path exceed the total (seen on the
+   Upload chart during a download). **Caveat:** non-VPN traffic on a member
+   NIC skews the split toward that NIC. `latencyMs`/`lossPct` are `null` (UI renders "—").
 5. Health: helper/child exit → `conn-state 'off'` + mapped error or
    `backend-error(ipc-lost)`.
 

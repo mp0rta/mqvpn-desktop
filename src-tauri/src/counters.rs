@@ -34,14 +34,21 @@ impl RateMeter {
         let mbps = |new: u64, old: u64| new.saturating_sub(old) as f64 * 8.0 / 1e6 / dt;
         let (tr, tt) = cur(&self.tun);
         let (pr, pt) = prev(&self.tun);
+        let (dl, ul) = (mbps(tr, pr), mbps(tt, pt));
+        // NIC counters also carry QUIC overhead and ACKs the tunnel never sees, so they only
+        // decide each path's share of the tunnel total; the lines then always sum to it.
+        let nic: Vec<(f64, f64)> = members.iter().map(|m| {
+            let ((r, t), (r0, t0)) = (cur(m), prev(m));
+            (mbps(r, r0), mbps(t, t0))
+        }).collect();
+        let (sum_r, sum_t) = nic.iter().fold((0.0, 0.0), |(a, b), (r, t)| (a + r, b + t));
+        let share = |total: f64, x: f64, sum: f64| if sum > 0.0 { total * x / sum } else { 0.0 };
         Some(StatsTick {
             epoch_ms: now_ms,
-            dl_mbps: mbps(tr, pr),
-            ul_mbps: mbps(tt, pt),
-            per_path: members.iter().map(|m| {
-                let (r, t) = cur(m);
-                let (r0, t0) = prev(m);
-                PerPath { ifname: m.clone(), dl_mbps: mbps(r, r0), ul_mbps: mbps(t, t0) }
+            dl_mbps: dl,
+            ul_mbps: ul,
+            per_path: members.iter().zip(&nic).map(|(m, &(r, t))| PerPath {
+                ifname: m.clone(), dl_mbps: share(dl, r, sum_r), ul_mbps: share(ul, t, sum_t),
             }).collect(),
             total_rx_bytes: tr,
             total_tx_bytes: tt,
@@ -70,11 +77,27 @@ mod tests {
         let t = r.sample(500, &c(1_250_000, 625_000), &["enp4s0".into(), "enp5s0".into()]).unwrap();
         assert_eq!(t.dl_mbps, 20.0);
         assert_eq!(t.total_rx_bytes, 1_250_000);
-        assert_eq!(t.per_path[0].dl_mbps, 10.0);
+        // the only path that moved bytes carries the whole tunnel total
+        assert_eq!(t.per_path[0].dl_mbps, 20.0);
         assert_eq!(t.per_path[1].dl_mbps, 0.0);
         assert_eq!(t.latency_ms, None);
         // counter reset -> 0, no underflow
         let t = r.sample(1000, &c(0, 0), &["enp4s0".into()]).unwrap();
         assert_eq!(t.dl_mbps, 0.0);
+    }
+    #[test] fn per_path_splits_the_tunnel_total_by_nic_share() {
+        // during a download the NICs send ACKs the tunnel never sees: a path must not exceed the total
+        let mut r = RateMeter::new("mqvpn0");
+        let c = |tun_tx: u64, a_tx: u64, b_tx: u64| HashMap::from([
+            ("mqvpn0".to_string(), (0, tun_tx)), ("a".to_string(), (0, a_tx)), ("b".to_string(), (0, b_tx)),
+        ]);
+        let m = ["a".to_string(), "b".to_string()];
+        r.sample(0, &c(0, 0, 0), &m);
+        let t = r.sample(1000, &c(125_000, 375_000, 125_000), &m).unwrap(); // tun 1 Mbps; nics 3 + 1 Mbps
+        assert_eq!(t.ul_mbps, 1.0);
+        assert_eq!((t.per_path[0].ul_mbps, t.per_path[1].ul_mbps), (0.75, 0.25));
+        // tunnel moved bytes but no NIC did: nothing to attribute
+        let t = r.sample(2000, &c(250_000, 375_000, 125_000), &m).unwrap();
+        assert_eq!((t.ul_mbps, t.per_path[0].ul_mbps, t.per_path[1].ul_mbps), (1.0, 0.0, 0.0));
     }
 }
