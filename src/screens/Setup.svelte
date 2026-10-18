@@ -105,8 +105,7 @@
       </div>
       <div style="font-size: 13px; color: var(--t2); line-height: 1.5">
         We found these on your device. <b style="color: var(--text); font-weight: 600">Use</b> carries
-        traffic; <b style="color: var(--text); font-weight: 600">Backup</b> stays ready and takes over
-        instantly if a connection fails. Change this anytime in Paths.
+        traffic; <b style="color: var(--text); font-weight: 600">Off</b> leaves a connection out. Change this anytime in Paths.
       </div>
       {#each pathViews(app) as p (p.id)}
         <div

@@ -1,7 +1,7 @@
 import type { ConnState, PathStatus, Scheduler } from './api';
 
 export type { ConnState, PathStatus, Scheduler };
-export type Role = 'use' | 'backup' | 'off';
+export type Role = 'use' | 'off';
 export type Screen = 'home' | 'paths' | 'stats' | 'settings';
 export type BannerKind = 'warn' | 'ok' | 'error';
 export type PathKind = 'wifi' | 'cell' | 'eth';

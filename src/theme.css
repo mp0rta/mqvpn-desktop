@@ -241,10 +241,6 @@ button {
   color: var(--t2);
   box-shadow: none;
 }
-.seg button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
 .seg button.selected {
   background: var(--card);
   color: var(--text);

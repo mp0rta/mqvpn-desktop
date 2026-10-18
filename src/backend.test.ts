@@ -20,12 +20,12 @@ test('down interface is unavailable with "No cable"', () => {
 test('up interface without a network name shows a dash; kinds map', () => {
   const [a, b, c] = toPaths(
     [nif(), nif({ ifname: 'wlan0', kind: 'wifi', networkName: 'HomeNet' }), nif({ ifname: 'wwan0', kind: 'cellular' })],
-    [ps(), ps({ ifname: 'wlan0' }), ps({ ifname: 'wwan0', role: 'backup' })],
+    [ps(), ps({ ifname: 'wlan0' }), ps({ ifname: 'wwan0', role: 'off' })],
     [],
   );
   assert.equal(a.net, '—');
   assert.deepEqual([b.kind, b.net], ['wifi', 'HomeNet']);
-  assert.deepEqual([c.kind, c.role], ['cell', 'backup']);
+  assert.deepEqual([c.kind, c.role], ['cell', 'off']);
 });
 test('active sets wasActive, which survives a later non-active status', () => {
   const [p1] = toPaths([nif()], [ps({ status: 'active' })], []);

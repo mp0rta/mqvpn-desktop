@@ -3,7 +3,7 @@
 
 export type ConnState = 'off' | 'connecting' | 'on' | 'reconnecting' | 'error';
 export type ConnPhase = 'contacting' | 'authenticating' | 'tunnelSetup';
-export type PathRole = 'use' | 'backup' | 'off';
+export type PathRole = 'use' | 'off';
 export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed';
 export type IfKind = 'wifi' | 'cellular' | 'ethernet' | 'other';
 export type Scheduler = 'wlb' | 'minrtt';

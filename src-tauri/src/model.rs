@@ -11,7 +11,11 @@ pub enum ConnPhase { Contacting, Authenticating, TunnelSetup }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
-pub enum PathRole { Use, Backup, Off }
+pub enum PathRole {
+    #[serde(alias = "backup")]
+    Use,
+    Off,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -193,6 +197,9 @@ mod tests {
         let e = ApiError::new(ErrorCode::AuthFailed, None);
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::json!({"code":"auth-failed","message":"The access key was rejected. Check it with your server admin."}));
         assert_eq!(serde_json::to_value(ConnPhase::TunnelSetup).unwrap(), "tunnelSetup");
+        assert_eq!(serde_json::from_str::<PathRole>("\"backup\"").unwrap(), PathRole::Use);
+        let s: AppSettings = serde_json::from_str(r#"{"pathRoles":{"wwan0":"backup"}}"#).unwrap();
+        assert_eq!(s.path_roles["wwan0"], PathRole::Use);
         let s: AppSettings = serde_json::from_str(r#"{"scheduler":"backup_fec"}"#).unwrap();
         assert_eq!(s.scheduler, Scheduler::Wlb);
         assert!(serde_json::to_value(AppSettings::default()).unwrap().get("authKey").is_none());

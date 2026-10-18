@@ -15,7 +15,6 @@ test('§11 rows in order', () => {
   assert.equal(pathStatus('on', mk({ status: 'closed' })).label, 'Lost');
   assert.equal(pathStatus('on', mk({ status: 'degraded' })).label, 'Lost');
   assert.equal(pathStatus('on', mk({ status: 'standby' })).label, 'Standby');
-  assert.equal(pathStatus('on', mk({ role: 'backup', status: 'active' })).label, 'Standby');
   assert.equal(pathStatus('on', mk({ status: 'active' })).label, 'Active');
   assert.equal(pathStatus('on', mk({ status: 'pending' })).label, 'Ready');
   assert.equal(pathStatus('off', mk({ status: null })).label, 'Ready');
