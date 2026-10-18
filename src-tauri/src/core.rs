@@ -153,7 +153,10 @@ impl Core {
                 vec![Out::Reconnect(ReconnectPayload { delay_sec, attempt: self.attempt })]
             }
             LogEvent::TunnelClosed { reason } => {
-                self.close_reason = Some(reason);
+                // the generic close that follows a cert rejection must not hide it
+                if self.close_reason.as_deref() != Some("TLS error") {
+                    self.close_reason = Some(reason);
+                }
                 vec![]
             }
         }
@@ -295,6 +298,14 @@ mod tests {
         assert_eq!((att(&mut c), att(&mut c)), (1, 2));
         c.on_log(st("RECONNECTING", "ESTABLISHED"), 40);
         assert_eq!(att(&mut c), 1);
+    }
+    #[test] fn tls_reason_survives_the_following_close() {
+        let mut c = core();
+        on(&mut c);
+        c.on_log(LogEvent::TunnelClosed { reason: "TLS error".into() }, 20);
+        c.on_log(LogEvent::TunnelClosed { reason: "connection closed".into() }, 21);
+        let o = c.on_exit(HelperExit::Code(1));
+        assert_eq!(conn_of(&o).error.as_ref().unwrap().code, ErrorCode::TlsFailed);
     }
     #[test] fn stale_reason_cleared_after_reconnect() {
         let mut c = core();

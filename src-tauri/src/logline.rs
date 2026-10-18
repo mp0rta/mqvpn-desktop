@@ -10,7 +10,12 @@ pub enum LogEvent {
 
 /// Parses `HH:MM:SS.mmm [INF] msg`; libmqvpn's own `[lib]` lines are ignored.
 pub fn parse_line(line: &str) -> Option<LogEvent> {
-    let msg = line.split_once(' ')?.1.strip_prefix("[INF] ")?;
+    let rest = line.split_once(' ')?.1;
+    // The CLI verifies certs inside the library, so a rejection closes as plain "connection closed"; this line is the only TLS signal.
+    if rest == "[ERR] [lib] TLS certificate verification failed" {
+        return Some(LogEvent::TunnelClosed { reason: "TLS error".into() });
+    }
+    let msg = rest.strip_prefix("[INF] ")?;
     if msg.starts_with("[lib]") {
         return None;
     }
@@ -101,6 +106,10 @@ mod tests {
         assert_eq!(engine_state("RECONNECTING"), Some((ConnState::Reconnecting, None)));
         assert_eq!(engine_state("CLOSED"), Some((ConnState::Off, None)));
         assert_eq!(engine_state("?"), None);
+    }
+    #[test] fn library_cert_rejection_is_tls_error() {
+        assert_eq!(parse_line("12:00:01.234 [ERR] [lib] TLS certificate verification failed"), Some(LogEvent::TunnelClosed{reason:"TLS error".into()}));
+        assert_eq!(parse_line("12:00:01.234 [ERR] [lib] something else"), None);
     }
     #[test] fn maps_close_reasons() {
         assert_eq!(close_reason_code("connection timeout"), Some(ErrorCode::Unreachable));
