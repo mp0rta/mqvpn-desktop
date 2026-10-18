@@ -110,7 +110,7 @@ function initialState(p: Required<Persisted>): AppState {
     loss: REAL ? null : 0,
     mqvpnVersion: REAL ? null : '0.17.0',
     paths: REAL ? [] : [
-      { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'HomeNet-5G', role: 'use', avail: true, status: null, wasActive: false, base: 96, rate: 0 },
+      { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'iPhone', role: 'use', avail: true, status: null, wasActive: false, base: 96, rate: 0 },
       { id: 'pdp0', kind: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'use', avail: true, status: null, wasActive: false, base: 44, rate: 0 },
       { id: 'en1', kind: 'eth', name: 'Ethernet', dev: 'en1', net: 'No cable', role: 'off', avail: false, status: null, wasActive: false, base: 0, rate: 0 },
     ],
