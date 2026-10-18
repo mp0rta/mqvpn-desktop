@@ -1,11 +1,12 @@
 <script lang="ts">
   import Segmented from '../components/Segmented.svelte';
-  import { pathViews } from '../derive';
+  import { pathViews, settingsLocked } from '../derive';
   import { pathIcon } from '../icons';
   import { app, setRole, simulateDrop } from '../store.svelte';
 
   const DEV = import.meta.env.DEV;
   const isOn = $derived(app.conn === 'on');
+  const locked = $derived(settingsLocked(app.conn));
 </script>
 
 <div style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 12px">
@@ -49,7 +50,7 @@
         </div>
       {/if}
       {#if p.avail}
-        <Segmented value={p.role} onchange={(role) => setRole(p.id, role)} />
+        <Segmented value={p.role} onchange={(role) => setRole(p.id, role)} disabled={locked} />
       {/if}
     </div>
   {/each}

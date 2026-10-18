@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { failoverBanner, pathStatus, RATE_CHART_H, rateChart, titleDotColor } from './derive.ts';
-import type { AppState, Path } from './types.ts';
+import {
+  engineBanner, failoverBanner, fmtClock, pathStatus, RATE_CHART_H, rateChart, schedulerApplied, schedulerBanner,
+  schedulerLabel, settingsLocked, titleDotColor,
+} from './derive.ts';
+import type { EngineMessage, SchedulerStatus } from './api.ts';
+import type { AppState, Banner, Path } from './types.ts';
 
 const mk = (over: Partial<Path> = {}): Path => ({
   id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'Net', role: 'use',
@@ -85,4 +89,39 @@ test('y max covers a path peak above the total', () => {
 test('idle and unknown paths are not drawn', () => {
   const s = { ...rates, perPath: rates.perPath.map((p) => ({ ...p, ghost: { dl: 9, ul: 9 } })) };
   assert.deepEqual(rateChart(s, 'dl').paths.map((p) => p.id), ['en0', 'pdp0']);
+});
+
+// Settings lock, server scheduler status, engine messages
+test('settings are locked exactly while a session is live', () => {
+  assert.deepEqual((['off', 'error', 'connecting', 'on', 'reconnecting'] as const).map(settingsLocked), [false, false, true, true, true]);
+});
+test('scheduler labels: known names friendly, others raw', () => {
+  assert.deepEqual(['wlb', 'minrtt', 'wlb_udp_pin', 'backup_fec'].map(schedulerLabel), ['Throughput', 'Low latency', 'wlb_udp_pin', 'backup_fec']);
+});
+const sch = (server: string | null, requested: SchedulerStatus['requested'] = 'wlb'): SchedulerStatus => ({ requested, server });
+test('scheduler banner: unreported, mismatch, match', () => {
+  assert.deepEqual(schedulerBanner(sch(null)), { kind: 'warn', text: "The server doesn't report its traffic mode — your choice may only affect uploads." });
+  assert.deepEqual(schedulerBanner(sch('minrtt')), { kind: 'warn', text: "The server kept Low latency — your Throughput setting isn't applied. Check AllowClientScheduler on the server." });
+  assert.equal(schedulerBanner(sch('backup_fec', 'minrtt'))?.text, "The server kept backup_fec — your Low latency setting isn't applied. Check AllowClientScheduler on the server.");
+  assert.equal(schedulerBanner(sch('wlb')), null);
+  assert.equal(schedulerBanner(null), null);
+});
+test('scheduler applied note: true / false / unknown', () => {
+  assert.deepEqual([sch('wlb'), sch('minrtt'), sch(null), null].map(schedulerApplied), [true, false, null, null]);
+});
+const msg = (over: Partial<EngineMessage> = {}): EngineMessage => ({ epochMs: 0, level: 'warn', text: 't', code: null, notify: true, ...over });
+const shown: Banner = { kind: 'ok', text: 'x' };
+test('redundant notices are curated banners that replace whatever is shown', () => {
+  assert.deepEqual(engineBanner(msg({ code: 'redundant-paused' }), shown), { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' });
+  assert.deepEqual(engineBanner(msg({ level: 'info', code: 'redundant-resumed' }), shown), { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' });
+});
+test('generic engine banners: by level, never over a shown banner, never for xquic or info', () => {
+  assert.deepEqual(engineBanner(msg(), null), { kind: 'warn', text: 'mqvpn reported a warning — see Engine messages in Settings.' });
+  assert.deepEqual(engineBanner(msg({ level: 'error' }), null), { kind: 'error', text: 'mqvpn reported an error — see Engine messages in Settings.' });
+  assert.equal(engineBanner(msg(), shown), null);
+  assert.equal(engineBanner(msg({ notify: false }), null), null);
+  assert.equal(engineBanner(msg({ level: 'info' }), null), null);
+});
+test('clock is local HH:MM:SS, zero padded', () => {
+  assert.equal(fmtClock(new Date(2026, 9, 19, 3, 5, 9).getTime()), '03:05:09');
 });

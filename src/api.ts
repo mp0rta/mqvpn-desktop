@@ -82,6 +82,19 @@ export interface AppSettings {
   pathRoles: Record<string, PathRole>;
 }
 
+export interface EngineMessage {
+  epochMs: number;
+  level: 'info' | 'warn' | 'error';
+  text: string;
+  code: 'redundant-paused' | 'redundant-resumed' | null;
+  notify: boolean;
+}
+
+export interface SchedulerStatus {
+  requested: Scheduler;
+  server: string | null; // the server's scheduler name; null = it did not report one
+}
+
 export interface Snapshot {
   conn: ConnState;
   phase: ConnPhase | null;
@@ -90,4 +103,6 @@ export interface Snapshot {
   paths: PathSnapshot[];
   settings: AppSettings;
   backend: { mqvpnVersion: string | null; ipc: 'sidecar-log' | 'control-socket' | null };
+  messages: EngineMessage[];
+  serverScheduler: SchedulerStatus | null;
 }
