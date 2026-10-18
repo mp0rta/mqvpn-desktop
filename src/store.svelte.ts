@@ -185,14 +185,12 @@ export function applyPaths(next: Path[]) {
 const tick = REAL ? undefined : setInterval(() => {
   if (app.conn !== 'on') return;
   const down = (p: Path) => !p.avail || (p.kind === 'wifi' && app.wifiDown);
-  const useDown = app.paths.some((p) => p.role === 'use' && down(p));
   const paths = app.paths.map((p) => {
     const up = p.avail && p.role !== 'off';
     const status = !up ? p.status : p.kind === 'wifi' && app.wifiDown ? ('closed' as const) : ('active' as const);
     let t = 0;
     if (up && !down(p)) {
       if (p.role === 'use') t = p.base;
-      else if (p.role === 'backup') t = useDown ? p.base * 1.25 : 0.3;
     }
     let r = p.rate + (t - p.rate) * 0.35;
     if (t > 1) r += (Math.random() - 0.5) * t * 0.12;

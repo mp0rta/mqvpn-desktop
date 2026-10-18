@@ -25,8 +25,7 @@ export function pathStatus(conn: ConnState, p: Path): { label: string; dot: stri
   if (!p.avail) return { label: 'Not connected', dot: 'var(--sep)' };
   if (p.role === 'off') return { label: 'Off', dot: 'var(--t2)' };
   if (p.status === 'closed' || p.status === 'degraded') return { label: 'Lost', dot: 'var(--red)' };
-  if (p.status === 'standby' || (p.role === 'backup' && p.status === 'active'))
-    return { label: 'Standby', dot: 'var(--orange)' };
+  if (p.status === 'standby') return { label: 'Standby', dot: 'var(--orange)' };
   if (p.status === 'active') return { label: 'Active', dot: 'var(--green)' };
   return { label: 'Ready', dot: 'var(--t2)' };
 }

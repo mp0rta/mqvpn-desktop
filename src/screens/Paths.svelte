@@ -11,9 +11,8 @@
 <div style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 12px">
   <div style="font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -0.3px">Paths</div>
   <div style="font-size: 12.5px; color: var(--t2); line-height: 1.5">
-    <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic.
-    <b style="color: var(--text); font-weight: 600">Backup</b> stays ready and takes over instantly if a
-    connection fails.
+    <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic. If one
+    connection fails, the others take over. <b style="color: var(--text); font-weight: 600">Off</b> leaves it out.
   </div>
   {#each pathViews(app) as p (p.id)}
     <div
