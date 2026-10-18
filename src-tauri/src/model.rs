@@ -114,6 +114,30 @@ pub struct BackendInfo {
     pub ipc: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum MsgLevel { Info, Warn, Error }
+
+/// One mqvpn `[WRN]`/`[ERR]` line (or a redundant-mode notice), kept so nothing the engine says is dropped.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineMessage {
+    pub epoch_ms: i64,
+    pub level: MsgLevel,
+    pub text: String,
+    pub code: Option<String>,
+    /// false for diagnostics that must not raise a banner (xquic's own).
+    pub notify: bool,
+}
+
+/// What the server applied for this session; `server` is null when it did not report.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulerStatus {
+    pub requested: Scheduler,
+    pub server: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -124,6 +148,9 @@ pub struct Snapshot {
     pub paths: Vec<PathSnapshot>,
     pub settings: AppSettings,
     pub backend: BackendInfo,
+    /// Oldest first, capped at 200.
+    pub messages: Vec<EngineMessage>,
+    pub server_scheduler: Option<SchedulerStatus>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -208,5 +235,9 @@ mod tests {
         assert!(!serde_json::from_str::<AppSettings>(r#"{"scheduler":"minrtt"}"#).unwrap().redundant);
         assert_eq!(serde_json::to_value(AppSettings::default()).unwrap()["redundant"], false);
         assert!(serde_json::to_value(AppSettings::default()).unwrap().get("authKey").is_none());
+        let m = EngineMessage { epoch_ms: 5, level: MsgLevel::Warn, text: "t".into(), code: None, notify: true };
+        assert_eq!(serde_json::to_value(m).unwrap(), serde_json::json!({"epochMs":5,"level":"warn","text":"t","code":null,"notify":true}));
+        let st = SchedulerStatus { requested: Scheduler::Wlb, server: None };
+        assert_eq!(serde_json::to_value(st).unwrap(), serde_json::json!({"requested":"wlb","server":null}));
     }
 }

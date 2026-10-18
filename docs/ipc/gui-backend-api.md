@@ -1,10 +1,28 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev6)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev7)
 
 Status: **draft for review** · Target: M2 (sidecar integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
 (the upstream mqvpn client-mode control IPC this backend consumes from Phase B).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev6 → rev7 (settings lock, server scheduler, engine messages; 2026-10-19):
+- **Settings are read-only while a session is live** (Android parity). This is
+  a UI rule: `connecting`/`on`/`reconnecting` disables every Settings control
+  and the Use/Off control. The backend does not reject `save_settings` /
+  `set_path_role` while live (they still only take effect at the next
+  connect, §4), so the lock is not a security boundary.
+- **Server scheduler status**: new event `server-scheduler` and
+  `Snapshot.serverScheduler` (`SchedulerStatus { requested, server }`), fed by
+  the two `[lib] server scheduler…` log lines (§9.1.3). The UI warns when the
+  server did not apply the requested scheduler and shows "✓ applied by the
+  server" when it did (§10).
+- **Engine messages**: new event `engine-message` and `Snapshot.messages`
+  (`EngineMessage[]`, oldest first, last 200): every mqvpn `[WRN]`/`[ERR]`
+  line plus the two redundant-mode INF notices, so nothing mqvpn says is
+  dropped. `notify` says whether the UI may raise a banner for it (false for
+  xquic's own diagnostics); `code` marks the two redundant notices.
+- §8: scheduler row no longer says "no GUI surface for it yet".
 
 rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/2026-10-15-m2-sidecar-design.md`):
 - **Grounding corrected**: the bundled mqvpn is the commit in
@@ -199,6 +217,22 @@ export interface AppSettings {
   pathRoles: Record<string, PathRole>; // ifname → role
 }
 
+/** One mqvpn stderr warning/error (or redundant-mode notice). */
+export interface EngineMessage {
+  epochMs: number;
+  level: 'info' | 'warn' | 'error';
+  text: string;                  // message after the level tag, `[lib] ` removed
+  code: 'redundant-paused' | 'redundant-resumed' | null; // curated notices; null otherwise
+  notify: boolean;               // false: list-only, never raise a banner (xquic diagnostics)
+}
+
+/** What the server applied for the current session (§9.1.3). */
+export interface SchedulerStatus {
+  requested: 'wlb' | 'minrtt';   // settings.scheduler when this session was connected
+  server: string | null;         // server's scheduler name ('wlb', 'minrtt', 'wlb_udp_pin', 'backup_fec', …);
+                                 // null = the server did not report one
+}
+
 export interface Snapshot {
   conn: ConnState;
   phase: ConnPhase | null;
@@ -211,6 +245,8 @@ export interface Snapshot {
     // null until a session process has been started this app run
     ipc: 'sidecar-log' | 'control-socket' | null;
   };
+  messages: EngineMessage[];                // oldest first, at most 200; reset by each new connect
+  serverScheduler: SchedulerStatus | null;  // null until the server's report arrives; null again once the session ends
 }
 ```
 
@@ -259,6 +295,8 @@ Rules:
 | `stats-tick` | `StatsTick` | Every 500 ms while `conn === 'on'`. Stops in every other state. |
 | `reconnect-pending` | `{ delaySec, attempt }` | When auto-reconnect schedules a retry. `attempt` is backend-counted (the engine reports only `delaySec`). UI shows the retry countdown in the red banner. |
 | `backend-error` | `ApiError` | Any failure not tied to a `conn-state` transition (settings write failed, elevation refused, health check failed). |
+| `engine-message` | `EngineMessage` | One per mqvpn `[WRN]`/`[ERR]` stderr line and per redundant-mode notice (§9.1.3), in order. An append, not full state: the frontend appends it to its list (cap 200, drop oldest). |
+| `server-scheduler` | `SchedulerStatus` | Once per tunnel-up, when mqvpn reports which scheduler the server applied (§9.1.3). Full state; the latest wins. |
 
 Invariants:
 
@@ -266,6 +304,14 @@ Invariants:
   state ignores it (races at disconnect are possible).
 - After `conn-state{ conn:'off' }`, path `status` fields become `null` in the
   next `path-update`; desired `role`s persist.
+- Session scoping of the two rev7 domains (no dedicated clearing events):
+  a `conn-state` entering `connecting` from `off`/`error` starts a new
+  session, which empties the message list; messages otherwise survive the
+  session's end so a failure can still be read. `serverScheduler` is `null`
+  from any `conn-state` of `off`/`error` until the next report.
+- Replay (§1.2) exception: `engine-message` is an append, so an event buffered
+  during startup that the snapshot already contains is appended twice. The
+  window is the webview reload of a live session; the duplicate is harmless.
 
 ## 6. Connection state machine
 
@@ -360,7 +406,7 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn` |
-| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — the bundled mqvpn (post-v0.17.0 `main`) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = on`), otherwise the server's choice wins silently (uploads still follow the client's). The effective scheduler is readable via companion §5.2 `tunnel.scheduler` (Phase B); no GUI surface for it yet. |
+| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — the bundled mqvpn (post-v0.17.0 `main`) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = on`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler` (§9.1.3); companion §5.2 `tunnel.scheduler` (Phase B) is the structured source. |
 | `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; no RedundantPorts). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`. |
 | `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
 | — | — | `tun_name: "mqvpn0"`, `log_level: "info"` (fixed; the GUI reads the TUN counters by name and parses `[INF]` lines, §9.1) |
@@ -422,6 +468,22 @@ and the reconnect delay has no IPC source.
      branch `feat/path-line-iface` (companion §11).
    - `reconnect scheduled in <N> seconds` → `reconnect-pending`
    - `tunnel closed: <reason>` → `ApiError.detail` / code mapping (§7)
+   - `[lib] server scheduler: <server> (requested <requested>)` and
+     `[lib] server did not report its scheduler (requested <requested>)` →
+     `server-scheduler` (`server` = the name, or `null` for the second form).
+     Emitted by libmqvpn after the tunnel is up whenever the client asked the
+     server to use its scheduler (always, §8). `requested` in the event is
+     the backend's own value, captured at connect.
+   Besides this grammar, `[WRN]`/`[ERR]` lines (with or without the `[lib] `
+   prefix) and the library's two redundant-mode INF lines
+   (`redundant mode: no path can carry the stream alone; …` → level `warn`,
+   code `redundant-paused`; `redundant mode: sending copies on every path
+   again` → level `info`, code `redundant-resumed`) become `engine-message`.
+   `text` is the message after the level tag with `[lib] ` removed;
+   `notify` is `false` when it starts with `[xquic]` (xquic's own diagnostics,
+   including routine close reports: list-only). This is independent of the
+   grammar above: a line may produce both (e.g. the TLS rejection also closes
+   the tunnel).
    Join: by interface name only. Handles are engine-assigned from a
    **monotonic counter and never reused** (a mid-session drop → re-add
    recovery allocates a fresh handle), so the handle is not used to attribute
@@ -467,6 +529,11 @@ active.
 | "Using N of M connections" + bars | `stats-tick.perPath` — carrying = `dlMbps + ulMbps > 1`; share = path rate / total |
 | Paths cards: status dot/label | §11 mapping over `path-update` |
 | Use/Off segmented | `set_path_role` → confirmed by `path-update` |
+| Settings lock | `conn-state.conn` ∈ {`connecting`, `on`, `reconnecting`}: every Settings control and the Paths Use/Off control are disabled, and Settings shows "Disconnect to change settings." at the top |
+| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", anything else → the raw name |
+| Settings "✓ applied by the server" | `serverScheduler` while connected, on the selected "How traffic is split" row: equal → "✓ applied by the server" (`--t2`); different → "not applied by the server" (`--orange`); unknown (`null`) or not connected → nothing |
+| Settings "Engine messages (N)" list | `Snapshot.messages` + `engine-message`; newest first; row = time `HH:MM:SS` from `epochMs`, level dot (error `--red`, warn `--orange`, info `--t2`), `text`; empty → "No messages." |
+| Engine message banners | `engine-message`: code `redundant-paused` → warn "Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can."; `redundant-resumed` → ok "Redundant resumed — sending copies on every connection again."; other with `notify: true` → error "mqvpn reported an error — see Engine messages in Settings." / warn "mqvpn reported a warning — see Engine messages in Settings.". The generic two never replace a banner that is currently shown |
 | Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over |
 | Reconnect banner + countdown | `reconnect-pending` |
 | Stats Download/Upload charts + details | `stats-tick` — totals from `dlMbps`/`ulMbps`, one line per path from `perPath[].dlMbps`/`ulMbps` (60-sample ring, frontend) |

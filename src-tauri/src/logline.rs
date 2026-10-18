@@ -1,4 +1,4 @@
-use crate::model::{ConnPhase, ConnState, ErrorCode, PathStatus};
+use crate::model::{ConnPhase, ConnState, EngineMessage, ErrorCode, MsgLevel, PathStatus};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogEvent {
@@ -6,9 +6,11 @@ pub enum LogEvent {
     Path { iface: String, status: Option<PathStatus> },
     Reconnect { delay_sec: u32 },
     TunnelClosed { reason: String },
+    /// `server: None` = the server did not report which scheduler it applied.
+    ServerScheduler { server: Option<String> },
 }
 
-/// Parses `HH:MM:SS.mmm [INF] msg`; libmqvpn's own `[lib]` lines are ignored.
+/// Parses `HH:MM:SS.mmm [INF] msg`; libmqvpn's own `[lib]` lines are ignored, except the server-scheduler report.
 pub fn parse_line(line: &str) -> Option<LogEvent> {
     let rest = line.split_once(' ')?.1;
     // The CLI verifies certs inside the library, so a rejection closes as plain "connection closed"; this line is the only TLS signal.
@@ -16,6 +18,12 @@ pub fn parse_line(line: &str) -> Option<LogEvent> {
         return Some(LogEvent::TunnelClosed { reason: "TLS error".into() });
     }
     let msg = rest.strip_prefix("[INF] ")?;
+    if let Some(r) = msg.strip_prefix("[lib] server scheduler: ") {
+        return Some(LogEvent::ServerScheduler { server: Some(r.split_whitespace().next()?.into()) });
+    }
+    if msg.starts_with("[lib] server did not report its scheduler") {
+        return Some(LogEvent::ServerScheduler { server: None });
+    }
     if msg.starts_with("[lib]") {
         return None;
     }
@@ -46,6 +54,31 @@ pub fn parse_line(line: &str) -> Option<LogEvent> {
     }
     msg.strip_prefix("tunnel closed: ")
         .map(|r| LogEvent::TunnelClosed { reason: r.trim().into() })
+}
+
+/// Every `[WRN]`/`[ERR]` line plus the two redundant-mode notices, for the Engine messages list.
+pub fn engine_message(line: &str, now_ms: i64) -> Option<EngineMessage> {
+    let rest = line.split_once(' ')?.1;
+    let (level, text) = if let Some(t) = rest.strip_prefix("[WRN] ") {
+        (MsgLevel::Warn, t)
+    } else if let Some(t) = rest.strip_prefix("[ERR] ") {
+        (MsgLevel::Error, t)
+    } else {
+        (MsgLevel::Info, rest.strip_prefix("[INF] ")?)
+    };
+    let text = text.strip_prefix("[lib] ").unwrap_or(text);
+    let (level, code) = if level != MsgLevel::Info {
+        (level, None)
+    } else if text.starts_with("redundant mode: no path can carry the stream alone") {
+        (MsgLevel::Warn, Some("redundant-paused"))
+    } else if text.starts_with("redundant mode: sending copies on every path again") {
+        (MsgLevel::Info, Some("redundant-resumed"))
+    } else {
+        return None;
+    };
+    Some(EngineMessage {
+        epoch_ms: now_ms, level, text: text.into(), code: code.map(Into::into), notify: !text.starts_with("[xquic]"),
+    })
 }
 
 pub fn engine_state(name: &str) -> Option<(ConnState, Option<ConnPhase>)> {
@@ -110,6 +143,34 @@ mod tests {
     #[test] fn library_cert_rejection_is_tls_error() {
         assert_eq!(parse_line("12:00:01.234 [ERR] [lib] TLS certificate verification failed"), Some(LogEvent::TunnelClosed{reason:"TLS error".into()}));
         assert_eq!(parse_line("12:00:01.234 [ERR] [lib] something else"), None);
+    }
+    #[test] fn parses_server_scheduler_lines() {
+        let l = |m: &str| parse_line(&format!("{P}[lib] {m}"));
+        assert_eq!(l("server scheduler: minrtt (requested wlb)"), Some(LogEvent::ServerScheduler{server:Some("minrtt".into())}));
+        assert_eq!(l("server scheduler: wlb_udp_pin (requested wlb)"), Some(LogEvent::ServerScheduler{server:Some("wlb_udp_pin".into())}));
+        assert_eq!(l("server did not report its scheduler (requested wlb)"), Some(LogEvent::ServerScheduler{server:None}));
+        assert_eq!(l("something else"), None);
+    }
+    fn msg(line: &str) -> Option<EngineMessage> { engine_message(&format!("12:00:01.234 {line}"), 7) }
+    #[test] fn engine_message_keeps_every_warning_and_error() {
+        let m = msg("[WRN] [lib] path 2 is slow").unwrap();
+        assert_eq!((m.epoch_ms, m.level, m.text.as_str(), m.code, m.notify), (7, MsgLevel::Warn, "path 2 is slow", None, true));
+        let m = msg("[ERR] bad server address").unwrap();
+        assert_eq!((m.level, m.text.as_str(), m.notify), (MsgLevel::Error, "bad server address", true));
+        let m = msg("[ERR] [lib] [xquic] conn close").unwrap();
+        assert_eq!((m.level, m.text.as_str(), m.notify), (MsgLevel::Error, "[xquic] conn close", false));
+        assert!(!msg("[WRN] [lib] [xquic] retry").unwrap().notify);
+    }
+    #[test] fn engine_message_redundant_notices_carry_codes() {
+        let p = msg("[INF] [lib] redundant mode: no path can carry the stream alone; copies paused").unwrap();
+        assert_eq!((p.level, p.code.as_deref(), p.notify), (MsgLevel::Warn, Some("redundant-paused"), true));
+        let r = msg("[INF] [lib] redundant mode: sending copies on every path again").unwrap();
+        assert_eq!((r.level, r.code.as_deref(), r.text.as_str()), (MsgLevel::Info, Some("redundant-resumed"), "redundant mode: sending copies on every path again"));
+    }
+    #[test] fn engine_message_ignores_other_lines() {
+        for l in ["[INF] state: IDLE → CONNECTING", "[INF] [lib] server scheduler: wlb (requested wlb)", "[DBG] [lib] x", "garbage"] {
+            assert_eq!(msg(l), None, "{l}");
+        }
     }
     #[test] fn maps_close_reasons() {
         assert_eq!(close_reason_code("connection timeout"), Some(ErrorCode::Unreachable));
