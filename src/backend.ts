@@ -4,12 +4,14 @@ import type {
   ApiError,
   AppSettings,
   ConnStateEvent,
+  EngineMessage,
   IfKind,
   NetInterface,
   PathRole,
   PathSnapshot,
   PathUpdateEvent,
   ReconnectPendingEvent,
+  SchedulerStatus,
   Snapshot,
   StatsTick,
 } from './api';
@@ -22,9 +24,13 @@ export type BackendEvent =
   | { type: 'path-update'; payload: PathUpdateEvent }
   | { type: 'stats-tick'; payload: StatsTick }
   | { type: 'reconnect-pending'; payload: ReconnectPendingEvent }
-  | { type: 'backend-error'; payload: ApiError };
+  | { type: 'backend-error'; payload: ApiError }
+  | { type: 'engine-message'; payload: EngineMessage }
+  | { type: 'server-scheduler'; payload: SchedulerStatus };
 
-const EVENTS: BackendEvent['type'][] = ['conn-state', 'path-update', 'stats-tick', 'reconnect-pending', 'backend-error'];
+const EVENTS: BackendEvent['type'][] = [
+  'conn-state', 'path-update', 'stats-tick', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler',
+];
 
 /** §1.2 startup: subscribe, buffer, snapshot, replay, then live. Resolves to the unlisten-all fn. */
 export async function start(

@@ -1,4 +1,4 @@
-import type { ConnState, PathStatus, Scheduler } from './api';
+import type { ConnState, EngineMessage, PathStatus, Scheduler, SchedulerStatus } from './api';
 
 export type { ConnState, PathStatus, Scheduler };
 export type Role = 'use' | 'off';
@@ -60,8 +60,11 @@ export interface AppState {
   latency: number | null;
   loss: number | null;
   mqvpnVersion: string | null;
+  messages: EngineMessage[];
+  serverScheduler: SchedulerStatus | null;
   paths: Path[];
   settings: Settings;
   keyShown: boolean;
   advOpen: boolean;
+  msgsOpen: boolean;
 }

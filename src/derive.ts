@@ -1,3 +1,4 @@
+import type { EngineMessage, SchedulerStatus } from './api';
 import type { AppState, Banner, ConnState, Path, PathKind } from './types';
 
 // Presentation logic lifted from the mock's renderVals().
@@ -118,6 +119,41 @@ export function statusView(s: AppState): StatusView {
   };
 }
 
+/** Settings can't change while a session is live (Android parity). */
+export const settingsLocked = (conn: ConnState): boolean =>
+  conn === 'connecting' || conn === 'on' || conn === 'reconnecting';
+
+export const schedulerLabel = (name: string): string =>
+  name === 'wlb' ? 'Throughput' : name === 'minrtt' ? 'Low latency' : name;
+
+/** null = nothing to warn about (the server applied the request, or hasn't reported yet). */
+export function schedulerBanner(st: SchedulerStatus | null): Banner | null {
+  if (!st || st.server === st.requested) return null;
+  if (st.server === null)
+    return { kind: 'warn', text: "The server doesn't report its traffic mode — your choice may only affect uploads." };
+  return {
+    kind: 'warn',
+    text: `The server kept ${schedulerLabel(st.server)} — your ${schedulerLabel(st.requested)} setting isn't applied. Check AllowClientScheduler on the server.`,
+  };
+}
+
+/** null = unknown (not connected, or the server didn't say). */
+export const schedulerApplied = (st: SchedulerStatus | null): boolean | null =>
+  st && st.server !== null ? st.server === st.requested : null;
+
+/** Banner for an engine message, or null for list-only. Generic ones never replace a banner already shown. */
+export function engineBanner(m: EngineMessage, shown: Banner | null): Banner | null {
+  if (m.code === 'redundant-paused')
+    return { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' };
+  if (m.code === 'redundant-resumed')
+    return { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' };
+  if (!m.notify || shown || m.level === 'info') return null;
+  return {
+    kind: m.level,
+    text: `mqvpn reported ${m.level === 'error' ? 'an error' : 'a warning'} — see Engine messages in Settings.`,
+  };
+}
+
 export const BANNER_BG: Record<'warn' | 'ok' | 'error', string> = {
   warn: 'var(--orange)',
   ok: 'var(--green)',
@@ -175,6 +211,11 @@ export function fmtEl(sec: number): string {
   const ss = s % 60;
   const p = (n: number) => String(n).padStart(2, '0');
   return h ? `${h}:${p(m)}:${p(ss)}` : `${p(m)}:${p(ss)}`;
+}
+
+export function fmtClock(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
 export function fmtMB(mb: number): string {

@@ -1,9 +1,14 @@
 <script lang="ts">
   import Toggle from '../components/Toggle.svelte';
-  import { app, rerunSetup, setSettings, toggleAdv, toggleKeyShown } from '../store.svelte';
+  import { fmtClock, schedulerApplied, settingsLocked } from '../derive';
+  import { app, rerunSetup, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
   import type { Settings } from '../types';
 
   const s = $derived(app.settings);
+  const locked = $derived(settingsLocked(app.conn));
+  const applied = $derived(schedulerApplied(app.serverScheduler));
+  const newest = $derived([...app.messages].reverse());
+  const LEVEL_DOT = { error: 'var(--red)', warn: 'var(--orange)', info: 'var(--t2)' };
 </script>
 
 {#snippet sectionLabel(text: string)}
@@ -25,13 +30,14 @@
         <div style="font-size: 11px; color: var(--t2); margin-top: 2px; line-height: 1.4">{caption}</div>
       {/if}
     </div>
-    <Toggle {on} {onclick} />
+    <Toggle {on} {onclick} disabled={locked} />
   </div>
 {/snippet}
 
 {#snippet radio(selected: boolean, patch: Partial<Settings>, label: string, dim: string)}
   <button
     class="btn-text"
+    disabled={locked}
     onclick={() => setSettings(patch)}
     style="display: flex; align-items: flex-start; gap: 10px; padding: 2px 0; text-align: left"
   >
@@ -45,13 +51,34 @@
       ></span>
     </span>
     <span style="font-size: 12.5px; color: var(--text); line-height: 1.4"
-      >{label} <span style="color: var(--t2)">{dim}</span></span
+      >{label} <span style="color: var(--t2)">{dim}</span>
+      {#if selected && applied !== null}
+        <span style="display: block; font-size: 11px; margin-top: 2px" style:color={applied ? 'var(--t2)' : 'var(--orange)'}>
+          {applied ? '✓ applied by the server' : 'not applied by the server'}
+        </span>
+      {/if}</span
+    >
+  </button>
+{/snippet}
+
+{#snippet disclosure(label: string, open: boolean, ontoggle: () => void)}
+  <button
+    class="btn-text"
+    onclick={ontoggle}
+    style="display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--t2); letter-spacing: 0.5px; text-transform: uppercase; padding: 0 4px"
+  >
+    {label}<span
+      style="display: inline-block; transition: transform 0.2s; font-size: 10px"
+      style:transform="rotate({open ? 90 : 0}deg)">▶</span
     >
   </button>
 {/snippet}
 
 <div style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 14px">
   <div style="font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -0.3px">Settings</div>
+  {#if locked}
+    <div style="font-size: 12.5px; color: var(--t2); line-height: 1.5">Disconnect to change settings.</div>
+  {/if}
 
   <div style="display: flex; flex-direction: column; gap: 7px">
     {@render sectionLabel('Server')}
@@ -61,6 +88,7 @@
         <input
           id="settings-server"
           class="input-fill"
+          disabled={locked}
           value={s.serverAddr}
           oninput={(e) => setSettings({ serverAddr: e.currentTarget.value })}
         />
@@ -75,6 +103,7 @@
         <input
           id="settings-key"
           class="input-fill"
+          disabled={locked}
           type={app.keyShown ? 'text' : 'password'}
           value={s.authKey}
           oninput={(e) => setSettings({ authKey: e.currentTarget.value })}
@@ -118,16 +147,7 @@
   </div>
 
   <div style="display: flex; flex-direction: column; gap: 7px">
-    <button
-      class="btn-text"
-      onclick={toggleAdv}
-      style="display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; color: var(--t2); letter-spacing: 0.5px; text-transform: uppercase; padding: 0 4px"
-    >
-      Advanced<span
-        style="display: inline-block; transition: transform 0.2s; font-size: 10px"
-        style:transform="rotate({app.advOpen ? 90 : 0}deg)">▶</span
-      >
-    </button>
+    {@render disclosure('Advanced', app.advOpen, toggleAdv)}
     {#if app.advOpen}
       <div class="card" style="padding: 4px 14px">
         <div style="display: flex; flex-direction: column; gap: 8px; padding: 11px 0; border-bottom: 1px solid var(--sep)">
@@ -141,8 +161,29 @@
     {/if}
   </div>
 
+  <div style="display: flex; flex-direction: column; gap: 7px">
+    {@render disclosure(`Engine messages (${app.messages.length})`, app.msgsOpen, toggleMsgs)}
+    {#if app.msgsOpen}
+      <div class="card" style="padding: 4px 14px">
+        {#each newest as m, i}
+          <div
+            style="display: flex; align-items: baseline; gap: 8px; padding: 8px 0"
+            style:border-bottom={i === newest.length - 1 ? 'none' : '1px solid var(--sep)'}
+          >
+            <span style="font-size: 11px; color: var(--t2); font-variant-numeric: tabular-nums; flex-shrink: 0">{fmtClock(m.epochMs)}</span>
+            <span style="width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0" style:background={LEVEL_DOT[m.level]}></span>
+            <span style="font-size: 12px; color: var(--text); line-height: 1.4; overflow-wrap: anywhere; user-select: text">{m.text}</span>
+          </div>
+        {:else}
+          <div style="font-size: 12px; color: var(--t2); padding: 11px 0">No messages.</div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
   <button
     class="btn-text"
+    disabled={locked}
     onclick={rerunSetup}
     style="border-radius: 12px; background: var(--card); color: var(--accent); font-size: 13px; font-weight: 500; padding: 12px"
   >

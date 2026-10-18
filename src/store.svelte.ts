@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
-import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, Snapshot } from './api';
+import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, SchedulerStatus, Snapshot } from './api';
 import { cmd, start, toPaths, type BackendEvent } from './backend';
-import { failoverBanner } from './derive';
+import { engineBanner, failoverBanner, schedulerBanner } from './derive';
 import type { AppState, Banner, Path, Role, Screen, Settings } from './types';
 
 // Inside Tauri the backend events drive the state; in a plain browser the mock
@@ -110,6 +110,8 @@ function initialState(p: Required<Persisted>): AppState {
     latency: REAL ? null : 24,
     loss: REAL ? null : 0,
     mqvpnVersion: REAL ? null : '0.17.0',
+    messages: [],
+    serverScheduler: null,
     paths: REAL ? [] : [
       { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'iPhone', role: 'use', avail: true, status: null, wasActive: false, base: 96, rate: 0 },
       { id: 'pdp0', kind: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'use', avail: true, status: null, wasActive: false, base: 44, rate: 0 },
@@ -118,6 +120,7 @@ function initialState(p: Required<Persisted>): AppState {
     settings: p.settings,
     keyShown: false,
     advOpen: false,
+    msgsOpen: false,
   });
 }
 
@@ -270,6 +273,7 @@ export function setSettings(patch: Partial<Settings>) {
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);
 export const toggleAdv = () => (app.advOpen = !app.advOpen);
+export const toggleMsgs = () => (app.msgsOpen = !app.msgsOpen);
 export const obNext = () => (app.obStep += 1);
 export const obBack = () => (app.obStep = Math.max(0, app.obStep - 1));
 
@@ -315,7 +319,16 @@ function applyConn(e: ConnStateEvent) {
   }
   // leaving reconnecting drops the countdown; leaving on drops stale failover copy
   if ((prev === 'reconnecting' || prev === 'on') && e.conn !== prev) setBanner(null);
+  // §5: a new session empties the list; the scheduler report ends with the session
+  if (e.conn === 'connecting' && (prev === 'off' || prev === 'error')) app.messages = [];
+  if (e.conn === 'off' || e.conn === 'error') app.serverScheduler = null;
   if (e.error) errorBanner(e.error);
+}
+
+function applyScheduler(st: SchedulerStatus | null) {
+  app.serverScheduler = st;
+  const b = schedulerBanner(st);
+  if (b) setBanner(b);
 }
 
 function applySnapshot(s: Snapshot, settings: AppSettings) {
@@ -324,6 +337,8 @@ function applySnapshot(s: Snapshot, settings: AppSettings) {
   app.mqvpnVersion = s.backend.mqvpnVersion;
   applyConn({ conn: s.conn, phase: s.phase, connectedAtMs: s.connectedAtMs });
   applyPaths(toPaths(s.interfaces, s.paths, app.paths));
+  app.messages = s.messages;
+  applyScheduler(s.serverScheduler);
 }
 
 function applyEvent(e: BackendEvent) {
@@ -356,6 +371,14 @@ function applyEvent(e: BackendEvent) {
       return countdown(e.payload.delaySec);
     case 'backend-error':
       return errorBanner(e.payload);
+    case 'engine-message': {
+      app.messages = [...app.messages, e.payload].slice(-200);
+      const b = engineBanner(e.payload, app.banner);
+      if (b) setBanner(b, b.kind === 'ok' ? 3500 : undefined);
+      return;
+    }
+    case 'server-scheduler':
+      return applyScheduler(e.payload);
   }
 }
 
