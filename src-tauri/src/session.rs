@@ -1,6 +1,6 @@
 use crate::core::{Core, HelperExit, Out};
 use crate::counters::{parse_proc_net_dev, RateMeter};
-use crate::logline::parse_line;
+use crate::logline::{engine_message, parse_line};
 use crate::model::*;
 use crate::{netif, settings};
 use std::io::{self, BufRead, BufReader};
@@ -52,6 +52,8 @@ pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
             Out::Reconnect(p) => app.emit(name, p),
             Out::BackendError(p) => app.emit(name, p),
             Out::Stats(p) => app.emit(name, p),
+            Out::EngineMessage(p) => app.emit(name, p),
+            Out::ServerScheduler(p) => app.emit(name, p),
         };
     }
 }
@@ -110,6 +112,10 @@ fn pump(app: AppHandle, mut child: Child, cfg: PathBuf) {
             let line = text.trim_end_matches(['\r', '\n']);
             let mut core = b.core();
             core.note_line(line);
+            if let Some(m) = engine_message(line, now_ms()) {
+                let outs = core.on_engine_message(m);
+                emit_all(&app, outs);
+            }
             if let Some(ev) = parse_line(line) {
                 let outs = core.on_log(ev, now_ms());
                 emit_all(&app, outs);

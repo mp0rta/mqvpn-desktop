@@ -10,6 +10,8 @@ pub enum Out {
     Reconnect(ReconnectPayload),
     BackendError(ApiError),
     Stats(StatsTick),
+    EngineMessage(EngineMessage),
+    ServerScheduler(SchedulerStatus),
 }
 
 impl Out {
@@ -20,6 +22,8 @@ impl Out {
             Out::Reconnect(_) => "reconnect-pending",
             Out::BackendError(_) => "backend-error",
             Out::Stats(_) => "stats-tick",
+            Out::EngineMessage(_) => "engine-message",
+            Out::ServerScheduler(_) => "server-scheduler",
         }
     }
 }
@@ -41,14 +45,21 @@ pub struct Core {
     engine_seen: bool,
     stopping: bool,
     attempt: u32,
+    messages: Vec<EngineMessage>,
+    /// The scheduler this session asked the server for (settings can change while it runs).
+    requested: Scheduler,
+    server_scheduler: Option<SchedulerStatus>,
 }
+
+const MAX_MESSAGES: usize = 200;
 
 impl Core {
     pub fn new(settings: AppSettings, interfaces: Vec<NetInterface>, mqvpn_version: Option<String>) -> Self {
         Self {
-            conn: ConnState::Off, settings, interfaces, mqvpn_version,
+            conn: ConnState::Off, requested: settings.scheduler.clone(), settings, interfaces, mqvpn_version,
             phase: None, connected_at_ms: None, statuses: BTreeMap::new(), ipc: None,
             close_reason: None, last_line: None, engine_seen: false, stopping: false, attempt: 0,
+            messages: Vec::new(), server_scheduler: None,
         }
     }
 
@@ -61,6 +72,8 @@ impl Core {
             paths: self.paths(),
             settings: AppSettings { auth_key: None, ..self.settings.clone() },
             backend: BackendInfo { mqvpn_version: self.mqvpn_version.clone(), ipc: self.ipc.clone() },
+            messages: self.messages.clone(),
+            server_scheduler: self.server_scheduler.clone(),
         }
     }
 
@@ -104,6 +117,9 @@ impl Core {
         self.engine_seen = false;
         self.stopping = false;
         self.attempt = 0;
+        self.messages.clear();
+        self.server_scheduler = None;
+        self.requested = self.settings.scheduler.clone();
         self.ipc = Some("sidecar-log".into());
         Ok(vec![self.conn_out(None)])
     }
@@ -114,6 +130,14 @@ impl Core {
         if !line.trim().is_empty() {
             self.last_line = Some(line.trim().to_string());
         }
+    }
+
+    pub fn on_engine_message(&mut self, m: EngineMessage) -> Vec<Out> {
+        if self.messages.len() == MAX_MESSAGES {
+            self.messages.remove(0);
+        }
+        self.messages.push(m.clone());
+        vec![Out::EngineMessage(m)]
     }
 
     pub fn on_log(&mut self, ev: LogEvent, now_ms: i64) -> Vec<Out> {
@@ -159,6 +183,11 @@ impl Core {
                 }
                 vec![]
             }
+            LogEvent::ServerScheduler { server } => {
+                let st = SchedulerStatus { requested: self.requested.clone(), server };
+                self.server_scheduler = Some(st.clone());
+                vec![Out::ServerScheduler(st)]
+            }
         }
     }
 
@@ -185,6 +214,7 @@ impl Core {
         self.phase = None;
         self.connected_at_ms = None;
         self.statuses.clear();
+        self.server_scheduler = None;
         vec![self.conn_out(error), self.path_out()]
     }
 
@@ -323,6 +353,42 @@ mod tests {
         let o = c.on_interfaces(vec![ni("enp4s0", true), ni("enp5s0", false)]);
         assert_eq!(o.len(), 1);
         assert!(matches!(&o[0], Out::PathUpdate(u) if !u.interfaces[1].up));
+    }
+    fn em(text: &str) -> EngineMessage {
+        EngineMessage { epoch_ms: 1, level: MsgLevel::Warn, text: text.into(), code: None, notify: true }
+    }
+    #[test] fn messages_keep_the_last_200_and_clear_on_connect() {
+        let mut c = core();
+        c.begin_connect().unwrap();
+        for i in 0..205 {
+            assert!(matches!(&c.on_engine_message(em(&i.to_string()))[..], [Out::EngineMessage(m)] if m.text == i.to_string()));
+        }
+        let m = c.snapshot().messages;
+        assert_eq!((m.len(), m[0].text.as_str(), m[199].text.as_str()), (200, "5", "204"));
+        c.on_exit(HelperExit::Code(1));
+        assert_eq!(c.snapshot().messages.len(), 200); // still readable after a failed session
+        c.begin_connect().unwrap();
+        assert!(c.snapshot().messages.is_empty());
+    }
+    #[test] fn server_scheduler_uses_settings_at_connect_and_clears_on_off() {
+        let mut c = core();
+        c.settings.scheduler = Scheduler::Minrtt;
+        on(&mut c);
+        c.settings.scheduler = Scheduler::Wlb; // edited mid-session: the session still asked for minrtt
+        let o = c.on_log(LogEvent::ServerScheduler { server: Some("wlb".into()) }, 20);
+        let want = SchedulerStatus { requested: Scheduler::Minrtt, server: Some("wlb".into()) };
+        assert_eq!(o, vec![Out::ServerScheduler(want.clone())]);
+        assert_eq!(c.snapshot().server_scheduler, Some(want));
+        c.on_exit(HelperExit::Signal(9));
+        assert_eq!(c.snapshot().server_scheduler, None);
+        c.begin_connect().unwrap();
+        c.on_log(LogEvent::ServerScheduler { server: None }, 21);
+        assert_eq!(c.snapshot().server_scheduler.unwrap().server, None);
+        c.begin_connect().unwrap(); // no-op while live
+        c.begin_stop();
+        c.on_exit(HelperExit::Code(0));
+        c.begin_connect().unwrap();
+        assert_eq!(c.snapshot().server_scheduler, None);
     }
     #[test] fn snapshot_hides_key() {
         let c = core();
