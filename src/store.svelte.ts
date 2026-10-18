@@ -2,7 +2,7 @@ import { isTauri } from '@tauri-apps/api/core';
 import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, Snapshot } from './api';
 import { cmd, start, toPaths, type BackendEvent } from './backend';
 import { failoverBanner } from './derive';
-import type { AppState, Banner, Path, Role, Scheduler, Screen, Settings } from './types';
+import type { AppState, Banner, Path, Role, Screen, Settings } from './types';
 
 // Inside Tauri the backend events drive the state; in a plain browser the mock
 // tick/connect/failover simulation below stands in for them.
@@ -24,6 +24,7 @@ const DEFAULT_SETTINGS: Settings = {
   dnsOn: true,
   dns: '1.1.1.1',
   scheduler: 'wlb',
+  redundant: false,
   ipv6: true,
 };
 
@@ -260,8 +261,6 @@ export function setSettings(patch: Partial<Settings>) {
   app.settings = { ...app.settings, ...patch };
   if (REAL) cmd.saveSettings(patch).catch(errorBanner);
 }
-
-export const setSched = (scheduler: Scheduler) => setSettings({ scheduler });
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);
 export const toggleAdv = () => (app.advOpen = !app.advOpen);

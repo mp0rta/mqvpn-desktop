@@ -84,6 +84,7 @@ pub struct AppSettings {
     pub dns_on: bool,
     pub dns: String,
     pub scheduler: Scheduler,
+    pub redundant: bool,
     pub ipv6: bool,
     pub path_roles: BTreeMap<String, PathRole>,
 }
@@ -99,6 +100,7 @@ impl Default for AppSettings {
             dns_on: true,
             dns: "1.1.1.1".into(),
             scheduler: Scheduler::Wlb,
+            redundant: false,
             ipv6: true,
             path_roles: BTreeMap::new(),
         }
@@ -202,6 +204,9 @@ mod tests {
         assert_eq!(s.path_roles["wwan0"], PathRole::Use);
         let s: AppSettings = serde_json::from_str(r#"{"scheduler":"backup_fec"}"#).unwrap();
         assert_eq!(s.scheduler, Scheduler::Wlb);
+        assert!(!serde_json::from_str::<AppSettings>("{}").unwrap().redundant);
+        assert!(!serde_json::from_str::<AppSettings>(r#"{"scheduler":"minrtt"}"#).unwrap().redundant);
+        assert_eq!(serde_json::to_value(AppSettings::default()).unwrap()["redundant"], false);
         assert!(serde_json::to_value(AppSettings::default()).unwrap().get("authKey").is_none());
     }
 }
