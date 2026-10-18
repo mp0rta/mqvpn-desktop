@@ -38,6 +38,7 @@ export interface Settings {
   dnsOn: boolean;
   dns: string;
   scheduler: Scheduler;
+  redundant: boolean;
   ipv6: boolean;
 }
 

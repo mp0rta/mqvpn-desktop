@@ -77,6 +77,7 @@ export interface AppSettings {
   dnsOn: boolean;
   dns: string;
   scheduler: Scheduler;
+  redundant: boolean;
   ipv6: boolean;
   pathRoles: Record<string, PathRole>;
 }
