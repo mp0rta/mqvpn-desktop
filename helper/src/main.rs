@@ -45,6 +45,8 @@ fn main() {
                 return Err(std::io::Error::last_os_error());
             }
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            // Linux mqvpn leaves SIGPIPE fatal: once the GUI is gone its shutdown log line would kill it before it removes the kill switch
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
             Ok(())
         });
     }

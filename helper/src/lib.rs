@@ -40,7 +40,8 @@ pub fn stale_rule_deletes(iptables_s: &str, alive: impl Fn(i32) -> bool) -> Vec<
         .lines()
         .filter(|l| l.starts_with("-A OUTPUT"))
         .filter_map(|l| {
-            let toks: Vec<&str> = l.split_whitespace().collect();
+            // -S quotes our comment ("mqvpn-ks:N"); the args go to iptables without a shell, so unquoted
+            let toks: Vec<&str> = l.split_whitespace().map(|t| t.trim_matches('"')).collect();
             let i = toks.iter().position(|t| *t == "--comment")?;
             let pid: i32 = toks.get(i + 1)?.strip_prefix("mqvpn-ks:")?.parse().ok()?;
             if alive(pid) {
@@ -81,7 +82,9 @@ pub fn supervise(child: &mut Child, mut stdin: impl Read + Send + 'static, grace
 }
 
 fn log(msg: impl std::fmt::Display) {
-    eprintln!("helper: {msg}");
+    use std::io::Write;
+    // not eprintln!: it panics once the GUI (our stderr reader) is gone, which is when the sweep matters most
+    let _ = writeln!(std::io::stderr(), "helper: {msg}");
 }
 
 /// Best-effort cleanup of kill-switch rules and resolv.conf left by a dead mqvpn.
@@ -128,17 +131,21 @@ mod tests {
 
     #[test]
     fn stale_rules_only_dead_pids() {
+        // verbatim `iptables -S OUTPUT` (v1.8.10 nf_tables): a comment with ':' comes back quoted
         let s = "-P OUTPUT ACCEPT\n\
--A OUTPUT -o mqvpn0 -m comment --comment mqvpn-ks:111 -j ACCEPT\n\
--A OUTPUT -m comment --comment mqvpn-ks:222 -j DROP\n\
--A OUTPUT -o lo -m comment --comment other -j ACCEPT\n";
+-A OUTPUT -d 50.7.159.84/32 -p udp -m udp --dport 443 -m comment --comment \"mqvpn-ks:222\" -j ACCEPT\n\
+-A OUTPUT -o mqvpn0 -m comment --comment \"mqvpn-ks:111\" -j ACCEPT\n\
+-A OUTPUT -o lo -m comment --comment \"keep me\" -j ACCEPT\n\
+-A OUTPUT -m comment --comment \"mqvpn-ks:111\" -j DROP\n\
+-A OUTPUT -m comment --comment \"mqvpn-ks:222\" -j DROP\n";
         let d = stale_rule_deletes(s, |pid| pid == 222);
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             d,
-            vec![vec!["-D", "OUTPUT", "-o", "mqvpn0", "-m", "comment", "--comment", "mqvpn-ks:111", "-j", "ACCEPT"]
-                .into_iter()
-                .map(String::from)
-                .collect::<Vec<_>>()]
+            vec![
+                v(&["-D", "OUTPUT", "-o", "mqvpn0", "-m", "comment", "--comment", "mqvpn-ks:111", "-j", "ACCEPT"]),
+                v(&["-D", "OUTPUT", "-m", "comment", "--comment", "mqvpn-ks:111", "-j", "DROP"]),
+            ]
         );
     }
 

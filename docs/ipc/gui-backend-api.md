@@ -16,6 +16,10 @@ rev7 → rev8 (mqvpn v0.18.0, 2026-10-20):
   which mqvpn reads as false).
 - §9.1.3: the client library's own lines carry `[conn:<N>] ` after `[lib] `
   (rev7 missed it, so the scheduler, redundant and TLS lines never matched).
+- §9.1.2: the helper starts mqvpn with SIGPIPE ignored, and its sweep reads
+  the comment as `iptables -S` prints it, in quotes. Before this, a backend
+  crash left the kill switch's DROP rules behind: the internet stayed cut
+  until the next connect.
 
 rev6 → rev7 (settings lock, server scheduler, engine messages; 2026-10-19):
 - **Settings are read-only while a session is live** (Android parity). This is
@@ -484,7 +488,11 @@ and the reconnect delay has no IPC source.
    `PR_SET_PDEATHSIG` before exec; Windows: kill-on-close job object) so a
    crashed helper cannot orphan a live root tunnel. Without this, a SIGKILL
    with Kill switch ON (the default) leaves a kernel-level DROP + DNS
-   override behind — a blackholed host.
+   override behind — a blackholed host. A backend crash also closes the
+   stderr pipe, so the helper starts mqvpn with SIGPIPE ignored: Linux
+   mqvpn leaves it fatal, and its "shutting down" log line would kill it
+   before its own cleanup. The sweep matches the PID tag as `iptables -S`
+   prints it, quoted (`--comment "mqvpn-ks:<pid>"`).
 3. State: parsed stderr line set (upstream stability ask, companion §11
    Phase A — this table is the single home for the grammar):
    - `state: <OLD> → <NEW>` — authoritative `conn-state` transitions
