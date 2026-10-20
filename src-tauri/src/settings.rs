@@ -65,6 +65,8 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
         "reconnect_interval": 5,
         "scheduler": s.scheduler,
         "redundant": s.redundant,
+        // as mqvpn's Android app: bbr2 slows a path after random losses, which can leave it too slow for its full copy
+        "cc": if s.redundant { "bbr" } else { "bbr2" },
         "request_server_scheduler": true,
         "tun_name": "mqvpn0",
         "log_level": "info",
@@ -119,13 +121,13 @@ mod tests {
         let v = mqvpn_config(&s, &[eth("enp4s0",true), eth("enp5s0",true), eth("enp6s0",false)]);
         assert_eq!(v, json!({"mode":"client","server_addr":"198.51.100.7:443","auth_key":"k",
             "insecure":false,"kill_switch":true,"reconnect":true,"reconnect_interval":5,"dns":["1.1.1.1"],
-            "scheduler":"minrtt","redundant":false,"request_server_scheduler":true,"tun_name":"mqvpn0","log_level":"info",
+            "scheduler":"minrtt","redundant":false,"cc":"bbr2","request_server_scheduler":true,"tun_name":"mqvpn0","log_level":"info",
             "paths":["enp4s0","enp6s0"]}));
     }
     #[test] fn config_redundant() {
         let s = AppSettings{ redundant:true, scheduler:Scheduler::Minrtt, ..Default::default() };
         let v = mqvpn_config(&s, &[]);
-        assert_eq!((&v["redundant"], &v["scheduler"]), (&json!(true), &json!("minrtt")));
+        assert_eq!((&v["redundant"], &v["scheduler"], &v["cc"]), (&json!(true), &json!("minrtt"), &json!("bbr")));
     }
     #[test] fn dns_omitted_when_off() {
         let s = AppSettings{ dns_on:false, ..Default::default() };

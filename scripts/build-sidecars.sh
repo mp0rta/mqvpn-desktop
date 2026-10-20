@@ -11,6 +11,12 @@ if [ "$HEAD" != "$PIN" ]; then
   echo "Check out the pin there, or set MQVPN_SRC=/path/to/mqvpn to a checkout that is." >&2
   exit 1
 fi
+# build.sh does not sync submodules, so a stale xquic would build without a word
+if git -C "$MQVPN_SRC" submodule status --recursive | grep -q '^[-+U]'; then
+  echo "error: submodules in $MQVPN_SRC do not match the pin." >&2
+  echo "Run: git -C $MQVPN_SRC submodule update --init --recursive" >&2
+  exit 1
+fi
 
 "$MQVPN_SRC/build.sh"
 TRIPLE=$(rustc --print host-tuple)
