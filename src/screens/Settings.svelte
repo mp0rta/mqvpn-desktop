@@ -157,7 +157,7 @@
           <div style="font-size: 13px; color: var(--text)">How traffic is split</div>
           {@render radio(!s.redundant && s.scheduler === 'wlb', { scheduler: 'wlb', redundant: false }, 'Throughput', '(recommended) — by each connection’s capacity')}
           {@render radio(!s.redundant && s.scheduler === 'minrtt', { scheduler: 'minrtt', redundant: false }, 'Low latency', '— always pick the fastest-responding path')}
-          {@render radio(s.redundant, { scheduler: 'minrtt', redundant: true }, 'Redundant', '— sends UDP uploads (calls, games) on every connection at once; uses more data')}
+          {@render radio(s.redundant, { scheduler: 'minrtt', redundant: true }, 'Redundant', '— sends UDP uploads on every connection at once, for streams that tolerate duplicates (SRT, RIST, RTP); uses more data')}
         </div>
         {@render toggleRow('IPv6 inside the tunnel', null, s.ipv6, () => setSettings({ ipv6: !s.ipv6 }), true)}
       </div>
