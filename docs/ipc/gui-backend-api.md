@@ -1,10 +1,19 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev7)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev8)
 
 Status: **draft for review** · Target: M2 (sidecar integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
 (the upstream mqvpn client-mode control IPC this backend consumes from Phase B).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev7 → rev8 (mqvpn v0.18.0, 2026-10-20):
+- **Grounding**: the pin is mqvpn `main` after v0.18.0 with the interface
+  name in the path line merged (#411); no branch merge any more.
+- §8: generated config sets `cc` — `bbr` with redundant mode, else `bbr2`
+  (mqvpn's recommendation with redundant mode; its Android app does the
+  same).
+- §8: the server key is `AllowClientScheduler = true` (rev6/rev7 said `on`,
+  which mqvpn reads as false).
 
 rev6 → rev7 (settings lock, server scheduler, engine messages; 2026-10-19):
 - **Settings are read-only while a session is live** (Android parity). This is
@@ -133,9 +142,8 @@ process directly; everything crosses this boundary.
 
 Grounding: written against mqvpn v0.17.0 (`libmqvpn.h`, callback ABI 3) and
 `mqvpn/docs/control-api.md`; the bundled M2 binary is the pinned commit in
-`scripts/mqvpn-pin` — mqvpn branch `feat/path-line-iface` merged with `main`
-(post-v0.17.0: scheduler negotiation, redundant mode, interface name in the
-path line). Where the GUI needs something mqvpn does not
+`scripts/mqvpn-pin` — mqvpn `main` after v0.18.0 (scheduler negotiation,
+redundant mode, and #411: the interface name in the path line). Where the GUI needs something mqvpn does not
 provide today, the item is marked **[GAP]** with the planned resolution in the
 companion document.
 
@@ -424,8 +432,9 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn` |
-| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — the bundled mqvpn (post-v0.17.0 `main`) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = on`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler` (§9.1.3); companion §5.2 `tunnel.scheduler` (Phase B) is the structured source. |
+| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — the bundled mqvpn (v0.18.0+) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = true`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler` (§9.1.3); companion §5.2 `tunnel.scheduler` (Phase B) is the structured source. |
 | `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; no RedundantPorts). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`. |
+| — (follows `redundant`) | — | `cc: "bbr"` when `redundant`, else `"bbr2"` (mqvpn's default) — mqvpn recommends `bbr` with redundant mode: `bbr2` slows a path after random losses, which can leave it too slow for its full copy. Covers what the client sends; the server keeps its own for downloads. |
 | `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
 | — | — | `tun_name: "mqvpn0"`, `log_level: "info"` (fixed; the GUI reads the TUN counters by name and parses `[INF]` lines, §9.1) |
 | `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
@@ -482,8 +491,8 @@ and the reconnect delay has no IPC source.
      (`path-update`). Labels are lowercase on every platform; `status_label`
      may also be `unknown`, which the parser maps to `null`. `<iface>` is `?`
      when the engine cannot name the interface; such lines are ignored. The
-     interface-name form is mqvpn upstream change U1, implemented on mqvpn
-     branch `feat/path-line-iface` (companion §11).
+     interface-name form is mqvpn upstream change U1, merged as mqvpn #411
+     (companion §11).
    - `reconnect scheduled in <N> seconds` → `reconnect-pending`
    - `tunnel closed: <reason>` → `ApiError.detail` / code mapping (§7)
    - `[lib] server scheduler: <server> (requested <requested>)` and

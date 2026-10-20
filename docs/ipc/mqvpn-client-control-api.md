@@ -1,4 +1,4 @@
-# mqvpn Client-Mode Control API — Design Proposal (v1, rev6)
+# mqvpn Client-Mode Control API — Design Proposal (v1, rev7)
 
 Status: **draft — to be proposed upstream** (target repo: `mp0rta/mqvpn`,
 eventually as `docs/control-api-client.md` + implementation)
@@ -7,6 +7,11 @@ Written against mqvpn v0.17.0 (`libmqvpn.h` callback ABI 3,
 `docs/control-api.md`, `src/platform/linux/control_socket.c`).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev6 → rev7 (2026-10-20):
+- §11 Phase A: the per-path status line with `(<iface>)` is merged upstream
+  as mqvpn #411 (on `main` after v0.18.0).
+- Scheduler negotiation ships in v0.18.0 (§5.2 note).
 
 rev5 → rev6 (M2 sidecar decisions, 2026-10-18):
 - §11 Phase A: the per-path status line `path <handle> (<iface>) -> <status_label>`
@@ -226,7 +231,7 @@ are no-ops for consumers.
 | `state` | string | `idle` \| `connecting` \| `authenticating` \| `tunnel_ready` \| `established` \| `reconnecting` \| `closed`. Labels only — this API ships no raw enum values (§10). |
 | `state_since_sec` | uint64 | Seconds in the current state (getter: §7.4) |
 | `server` | string | Configured server endpoint (as configured; no DNS re-resolution) |
-| `tunnel` | object \| null | From `mqvpn_tunnel_info_t`; `null` unless a tunnel config has been received this session. `assigned_ip6` null when `has_v6 == 0`. `tunnel.scheduler` = the server's effective scheduler for this connection (ABI 3; scheduler negotiation on `main` after v0.17.0); `null` when `has_server_scheduler == 0` (older server). |
+| `tunnel` | object \| null | From `mqvpn_tunnel_info_t`; `null` unless a tunnel config has been received this session. `assigned_ip6` null when `has_v6 == 0`. `tunnel.scheduler` = the server's effective scheduler for this connection (ABI 3; scheduler negotiation since v0.18.0); `null` when `has_server_scheduler == 0` (older server). |
 
 ### 5.3 `get_stats`
 
@@ -486,7 +491,7 @@ Command namespaces stay disjoint where semantics differ (`get_state` vs
 
 | Phase | Upstream scope |
 |---|---|
-| A | Nothing upstream except a **stability declaration** for the client stderr log lines mqvpn-desktop parses meanwhile — the four line formats enumerated in `gui-backend-api.md` §9.1 (state transition, per-path status, reconnect schedule, tunnel closed), pasted verbatim into the upstream issue when filed — plus one line **extension**: the per-path status line carries the interface name (`path <handle> (<iface>) -> <status_label>`), because the handle alone cannot be joined to an interface after mid-session path recovery (handles are monotonic, never reused). `<iface>` is `?` when unknown; status labels are lowercase on every platform (Windows used to print uppercase). **Implemented on mqvpn branch [`feat/path-line-iface`](https://github.com/mp0rta/mqvpn/tree/feat/path-line-iface), pending merge after v0.18.0** (no PR number yet); the desktop build pins a merge of that branch with `main`. |
+| A | Nothing upstream except a **stability declaration** for the client stderr log lines mqvpn-desktop parses meanwhile — the four line formats enumerated in `gui-backend-api.md` §9.1 (state transition, per-path status, reconnect schedule, tunnel closed), pasted verbatim into the upstream issue when filed — plus one line **extension**: the per-path status line carries the interface name (`path <handle> (<iface>) -> <status_label>`), because the handle alone cannot be joined to an interface after mid-session path recovery (handles are monotonic, never reused). `<iface>` is `?` when unknown; status labels are lowercase on every platform (Windows used to print uppercase). **Merged upstream as mqvpn #411** (on `main` after v0.18.0); the desktop build pins that commit. |
 | B | `[Control]` client-mode listener (`unix:` scheme + parser change §3.2); commands §5.1–5.5; capability `client_control_v1`. Linux first; Windows named pipe next. Core: only §7.4 getters. |
 | C | §5.6 `set_path_role` + §7.1 core API + §7.2/§7.3 config keys; capability `set_path_role`. |
 | D | Daemon mode: process outlives sessions; adds `connect` (capability `session_control`) and `watch` (§6, capability `watch`). |
