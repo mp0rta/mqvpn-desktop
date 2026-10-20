@@ -14,6 +14,8 @@ rev7 → rev8 (mqvpn v0.18.0, 2026-10-20):
   same).
 - §8: the server key is `AllowClientScheduler = true` (rev6/rev7 said `on`,
   which mqvpn reads as false).
+- §9.1.3: the client library's own lines carry `[conn:<N>] ` after `[lib] `
+  (rev7 missed it, so the scheduler, redundant and TLS lines never matched).
 
 rev6 → rev7 (settings lock, server scheduler, engine messages; 2026-10-19):
 - **Settings are read-only while a session is live** (Android parity). This is
@@ -247,7 +249,7 @@ export interface AppSettings {
 export interface EngineMessage {
   epochMs: number;
   level: 'info' | 'warn' | 'error';
-  text: string;                  // message after the level tag, `[lib] ` removed
+  text: string;                  // message after the level tag, `[lib] ` and `[conn:N] ` removed
   code: 'redundant-paused' | 'redundant-resumed' | null; // curated notices; null otherwise
   notify: boolean;               // false: list-only, never raise a banner (xquic diagnostics)
 }
@@ -499,7 +501,9 @@ and the reconnect delay has no IPC source.
      `[lib] server did not report its scheduler (requested <requested>)` →
      `server-scheduler` (`server` = the name, or `null` for the second form).
      Emitted by libmqvpn after the tunnel is up whenever the client asked the
-     server to use its scheduler (always, §8). `requested` in the event is
+     server to use its scheduler (always, §8). Like every line of the client
+     library's own (not xquic's), the message follows a `[conn:<N>] ` tag:
+     `[INF] [lib] [conn:1] server scheduler: …`; the parser skips the tag. `requested` in the event is
      the backend's own value, captured at connect.
    Join: by interface name only. Handles are engine-assigned from a
    **monotonic counter and never reused** (a mid-session drop → re-add
@@ -515,7 +519,8 @@ and the reconnect delay has no IPC source.
    → level `warn`,
    code `redundant-paused`; `redundant mode: sending copies on every path
    again` → level `info`, code `redundant-resumed`) become `engine-message`.
-   `text` is the message after the level tag with `[lib] ` removed;
+   `text` is the message after the level tag with `[lib] ` and the
+   `[conn:<N>] ` tag removed;
    `notify` is `false` when it starts with `[xquic]` (xquic's own diagnostics,
    including routine close reports: list-only) or when the line is also one
    of the grammar events above (the TLS rejection, which already ends in a

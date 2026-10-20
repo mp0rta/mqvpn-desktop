@@ -10,22 +10,28 @@ pub enum LogEvent {
     ServerScheduler { server: Option<String> },
 }
 
+/// The message of a libmqvpn line: after `[lib] ` and the `[conn:N] ` tag the client library puts on its own lines (not xquic's).
+fn lib_msg(s: &str) -> Option<&str> {
+    let m = s.strip_prefix("[lib] ")?;
+    match m.strip_prefix("[conn:").and_then(|r| r.split_once("] ")) {
+        Some((n, r)) if n.parse::<u32>().is_ok() => Some(r),
+        _ => Some(m),
+    }
+}
+
 /// Parses `HH:MM:SS.mmm [INF] msg`; libmqvpn's own `[lib]` lines are ignored, except the server-scheduler report.
 pub fn parse_line(line: &str) -> Option<LogEvent> {
     let rest = line.split_once(' ')?.1;
     // The CLI verifies certs inside the library, so a rejection closes as plain "connection closed"; this line is the only TLS signal.
-    if rest == "[ERR] [lib] TLS certificate verification failed" {
+    if rest.strip_prefix("[ERR] ").and_then(lib_msg) == Some("TLS certificate verification failed") {
         return Some(LogEvent::TunnelClosed { reason: "TLS error".into() });
     }
     let msg = rest.strip_prefix("[INF] ")?;
-    if let Some(r) = msg.strip_prefix("[lib] server scheduler: ") {
-        return Some(LogEvent::ServerScheduler { server: Some(r.split_whitespace().next()?.into()) });
-    }
-    if msg.starts_with("[lib] server did not report its scheduler") {
-        return Some(LogEvent::ServerScheduler { server: None });
-    }
-    if msg.starts_with("[lib]") {
-        return None;
+    if let Some(lib) = lib_msg(msg) {
+        if let Some(r) = lib.strip_prefix("server scheduler: ") {
+            return Some(LogEvent::ServerScheduler { server: Some(r.split_whitespace().next()?.into()) });
+        }
+        return lib.starts_with("server did not report its scheduler").then_some(LogEvent::ServerScheduler { server: None });
     }
     if let Some(r) = msg.strip_prefix("state: ") {
         let (from, to) = r.split_once(" → ").or_else(|| r.split_once(" -> "))?;
@@ -71,7 +77,7 @@ pub fn engine_message(line: &str, now_ms: i64) -> Option<EngineMessage> {
     } else {
         (MsgLevel::Info, rest.strip_prefix("[INF] ")?)
     };
-    let text = text.strip_prefix("[lib] ").unwrap_or(text);
+    let text = lib_msg(text).unwrap_or(text);
     let (level, code) = if level != MsgLevel::Info {
         (level, None)
     } else if text.starts_with("redundant mode: no path can carry the stream alone") {
@@ -146,15 +152,18 @@ mod tests {
         assert_eq!(engine_state("?"), None);
     }
     #[test] fn library_cert_rejection_is_tls_error() {
+        // the client library tags its own lines "[conn:N] "
+        assert_eq!(parse_line("12:00:01.234 [ERR] [lib] [conn:0] TLS certificate verification failed"), Some(LogEvent::TunnelClosed{reason:"TLS error".into()}));
         assert_eq!(parse_line("12:00:01.234 [ERR] [lib] TLS certificate verification failed"), Some(LogEvent::TunnelClosed{reason:"TLS error".into()}));
         assert_eq!(parse_line("12:00:01.234 [ERR] [lib] something else"), None);
     }
     #[test] fn parses_server_scheduler_lines() {
-        let l = |m: &str| parse_line(&format!("{P}[lib] {m}"));
+        let l = |m: &str| parse_line(&format!("{P}[lib] [conn:1] {m}"));
         assert_eq!(l("server scheduler: minrtt (requested wlb)"), Some(LogEvent::ServerScheduler{server:Some("minrtt".into())}));
         assert_eq!(l("server scheduler: wlb_udp_pin (requested wlb)"), Some(LogEvent::ServerScheduler{server:Some("wlb_udp_pin".into())}));
         assert_eq!(l("server did not report its scheduler (requested wlb)"), Some(LogEvent::ServerScheduler{server:None}));
         assert_eq!(l("something else"), None);
+        assert_eq!(parse_line(&format!("{P}[lib] server scheduler: wlb (requested wlb)")), Some(LogEvent::ServerScheduler{server:Some("wlb".into())}));
     }
     fn msg(line: &str) -> Option<EngineMessage> { engine_message(&format!("12:00:01.234 {line}"), 7) }
     #[test] fn engine_message_keeps_every_warning_and_error() {
@@ -167,14 +176,14 @@ mod tests {
         assert!(!msg("[WRN] [lib] [xquic] retry").unwrap().notify);
     }
     #[test] fn engine_message_redundant_notices_carry_codes() {
-        let p = msg("[INF] [lib] redundant mode: no path can carry the stream alone; sending without copies").unwrap();
+        let p = msg("[INF] [lib] [conn:1] redundant mode: no path can carry the stream alone; sending without copies").unwrap();
         assert_eq!((p.level, p.code.as_deref(), p.notify), (MsgLevel::Warn, Some("redundant-paused"), true));
-        let r = msg("[INF] [lib] redundant mode: sending copies on every path again").unwrap();
+        let r = msg("[INF] [lib] [conn:1] redundant mode: sending copies on every path again").unwrap();
         assert_eq!((r.level, r.code.as_deref(), r.text.as_str()), (MsgLevel::Info, Some("redundant-resumed"), "redundant mode: sending copies on every path again"));
     }
     #[test] fn engine_message_skips_banner_for_lines_that_are_also_events() {
         // the cert rejection already surfaces as the tls-failed error; it stays in the list
-        let m = msg("[ERR] [lib] TLS certificate verification failed").unwrap();
+        let m = msg("[ERR] [lib] [conn:0] TLS certificate verification failed").unwrap();
         assert_eq!((m.level, m.text.as_str(), m.notify), (MsgLevel::Error, "TLS certificate verification failed", false));
     }
     #[test] fn engine_message_takes_bare_error_lines() {
@@ -184,7 +193,7 @@ mod tests {
         assert_eq!(engine_message("errors: none", 7), None);
     }
     #[test] fn engine_message_ignores_other_lines() {
-        for l in ["[INF] state: IDLE → CONNECTING", "[INF] [lib] server scheduler: wlb (requested wlb)", "[DBG] [lib] x", "garbage"] {
+        for l in ["[INF] state: IDLE → CONNECTING", "[INF] [lib] [conn:1] server scheduler: wlb (requested wlb)", "[INF] [lib] [conn:0] udp-tx: sends=0", "[DBG] [lib] x", "garbage"] {
             assert_eq!(msg(l), None, "{l}");
         }
     }
