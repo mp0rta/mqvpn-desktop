@@ -97,6 +97,20 @@
         />
       </div>
       <div style="display: flex; flex-direction: column; gap: 5px; padding: 10px 0; border-bottom: 1px solid var(--sep)">
+        <label for="settings-server-name" style="font-size: 12px; color: var(--t2)">TLS server name</label>
+        <input
+          id="settings-server-name"
+          class="input-fill"
+          disabled={locked}
+          placeholder="Same as the address"
+          value={s.tlsServerName}
+          oninput={(e) => setSettings({ tlsServerName: e.currentTarget.value })}
+        />
+        <div style="font-size: 11px; color: var(--t2); line-height: 1.4">
+          The name on the server's certificate, if you connect by IP address
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 5px; padding: 10px 0; border-bottom: 1px solid var(--sep)">
         <div style="display: flex; align-items: center">
           <label for="settings-key" style="flex: 1; font-size: 12px; color: var(--t2)">Access key</label>
           <button class="btn-text" onclick={toggleKeyShown} style="color: var(--accent); font-size: 12px; padding: 0">

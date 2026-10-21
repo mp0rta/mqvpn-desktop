@@ -17,6 +17,7 @@ const CONNECT_STEPS = [
 
 const DEFAULT_SETTINGS: Settings = {
   serverAddr: '203.0.113.10:443',
+  tlsServerName: '',
   authKey: 'mPyVpoQWcp5gr404xvS1',
   insecure: true,
   killSwitch: true,

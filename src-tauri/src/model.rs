@@ -76,6 +76,7 @@ pub struct StatsTick {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub server_addr: String,
+    pub tls_server_name: String, // empty: verify against serverAddr's host
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
     pub insecure: bool,
@@ -93,6 +94,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             server_addr: String::new(),
+            tls_server_name: String::new(),
             auth_key: None,
             insecure: false,
             kill_switch: true,
