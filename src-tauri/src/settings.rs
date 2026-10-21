@@ -73,6 +73,8 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
         "paths": paths,
     });
     if s.dns_on { v["dns"] = json!([s.dns]); }
+    let name = s.tls_server_name.trim();
+    if !name.is_empty() { v["tls_server_name"] = json!(name); }
     v
 }
 
@@ -128,6 +130,12 @@ mod tests {
         let s = AppSettings{ redundant:true, scheduler:Scheduler::Minrtt, ..Default::default() };
         let v = mqvpn_config(&s, &[]);
         assert_eq!((&v["redundant"], &v["scheduler"], &v["cc"]), (&json!(true), &json!("minrtt"), &json!("bbr")));
+    }
+    #[test] fn tls_server_name_only_when_set() {
+        let s = AppSettings{ tls_server_name:" vpn.example.com ".into(), ..Default::default() };
+        assert_eq!(mqvpn_config(&s, &[])["tls_server_name"], json!("vpn.example.com"));
+        let s = AppSettings{ tls_server_name:"  ".into(), ..Default::default() };
+        assert!(mqvpn_config(&s, &[]).get("tls_server_name").is_none());
     }
     #[test] fn dns_omitted_when_off() {
         let s = AppSettings{ dns_on:false, ..Default::default() };

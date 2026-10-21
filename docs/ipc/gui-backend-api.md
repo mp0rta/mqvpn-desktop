@@ -237,6 +237,7 @@ export interface StatsTick {
 
 export interface AppSettings {
   serverAddr: string;        // "203.0.113.10:443"
+  tlsServerName: string;     // "" = verify against serverAddr's host
   authKey?: string;          // ONLY present in get_settings responses (§4)
   insecure: boolean;
   killSwitch: boolean;
@@ -433,6 +434,7 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | AppSettings | default | mqvpn client JSON key |
 |---|---|---|
 | `serverAddr` | — (setup) | `server_addr` |
+| `tlsServerName` | `""` | `tls_server_name`, trimmed, present iff non-empty — the name the certificate is checked against (and SNI); empty means `serverAddr`'s host |
 | `authKey` | — (setup) | `auth_key` |
 | `insecure` | `false`* | `insecure` |
 | `killSwitch` | `true` | `kill_switch` |

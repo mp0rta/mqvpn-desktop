@@ -33,6 +33,7 @@ export interface Banner {
 
 export interface Settings {
   serverAddr: string;
+  tlsServerName: string;
   authKey: string;
   insecure: boolean;
   killSwitch: boolean;

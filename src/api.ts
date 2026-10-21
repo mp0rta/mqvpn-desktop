@@ -70,6 +70,7 @@ export interface ReconnectPendingEvent {
 
 export interface AppSettings {
   serverAddr: string;
+  tlsServerName: string; // '' = verify against serverAddr's host
   authKey?: string; // only present in get_settings responses
   insecure: boolean;
   killSwitch: boolean;
