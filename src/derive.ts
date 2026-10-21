@@ -1,4 +1,5 @@
-import type { AppState, Path, PathKind } from './types';
+import type { EngineMessage, SchedulerStatus } from './api';
+import type { AppState, Banner, ConnState, Path, PathKind } from './types';
 
 // Presentation logic lifted from the mock's renderVals().
 
@@ -12,51 +13,65 @@ export interface PathView extends Path {
   sub: string;
   color: string;
   opacity: number;
-  dotColor: string;
-  statusLabel: string;
+  dot: string;
+  label: string;
   showBar: boolean;
   barPct: string;
   rateText: string;
 }
 
-export function isPathDown(s: AppState, p: Path): boolean {
-  return p.id === 'wifi' && s.wifiDown;
+/** §11 path presentation table, rows in order. */
+export function pathStatus(conn: ConnState, p: Path): { label: string; dot: string } {
+  void conn; // status is null whenever no session exists, so it alone drives the table
+  if (!p.avail) return { label: 'Not connected', dot: 'var(--sep)' };
+  if (p.role === 'off') return { label: 'Off', dot: 'var(--t2)' };
+  if (p.status === 'closed' || p.status === 'degraded') return { label: 'Lost', dot: 'var(--red)' };
+  if (p.status === 'standby') return { label: 'Standby', dot: 'var(--orange)' };
+  if (p.status === 'active') return { label: 'Active', dot: 'var(--green)' };
+  return { label: 'Ready', dot: 'var(--t2)' };
+}
+
+export const isOk = (p: Path): boolean => p.avail && p.status === 'active';
+
+/** Degraded rule: a `use` path that carried traffic this session and no longer does. */
+export function downPaths(s: AppState): Path[] {
+  return s.conn === 'on' ? s.paths.filter((p) => p.role === 'use' && p.wasActive && !isOk(p)) : [];
+}
+
+export const displayName = (paths: Path[], p: Path): string =>
+  paths.some((o) => o !== p && o.name === p.name) ? p.dev : p.name;
+
+const names = (paths: Path[], all: Path[]) => paths.map((p) => displayName(all, p)).join(' and ');
+
+/** undefined = no change, null = clear the banner. */
+export function failoverBanner(prev: Path[], next: Path[]): Banner | null | undefined {
+  const prevOf = (p: Path) => prev.find((o) => o.id === p.id);
+  const lost = next.filter((p) => p.role === 'use' && !isOk(p) && prevOf(p) && isOk(prevOf(p)!));
+  if (lost.length) {
+    const remaining = next.filter((p) => p.role === 'use' && isOk(p));
+    return remaining.length
+      ? { kind: 'warn', text: `${names(lost, next)} lost — traffic continues on ${names(remaining, next)}.` }
+      : null;
+  }
+  const back = next.filter((p) => isOk(p) && prevOf(p)?.wasActive && !isOk(prevOf(p)!));
+  if (back.length)
+    return { kind: 'ok', text: `${names(back, next)} ${back.length > 1 ? 'are' : 'is'} back — sharing traffic across both connections again.` };
+  return undefined;
 }
 
 export function pathViews(s: AppState): PathView[] {
   const isOn = s.conn === 'on';
   const total = s.paths.reduce((a, p) => a + p.rate, 0);
   return s.paths.map((p) => {
-    const down = isPathDown(s, p);
-    let dot = 'var(--t2)';
-    let label = 'Ready';
-    if (!p.avail) {
-      dot = 'var(--sep)';
-      label = 'Not connected';
-    } else if (down) {
-      dot = 'var(--red)';
-      label = 'Lost';
-    } else if (p.role === 'off') {
-      label = 'Off';
-    } else if (isOn) {
-      if (p.rate > 1) {
-        dot = 'var(--green)';
-        label = 'Active';
-      } else if (p.role === 'backup') {
-        dot = 'var(--orange)';
-        label = 'Standby';
-      } else {
-        dot = 'var(--green)';
-        label = 'Active';
-      }
-    }
+    const { label, dot } = pathStatus(s.conn, p);
     return {
       ...p,
+      name: displayName(s.paths, p),
       sub: `${p.dev} · ${p.net}`,
-      color: PATH_COLOR[p.id],
+      color: PATH_COLOR[p.kind],
       opacity: p.avail ? 1 : 0.55,
-      dotColor: dot,
-      statusLabel: label,
+      dot,
+      label,
       showBar: isOn && p.avail && p.role !== 'off',
       barPct: `${total > 0.5 && p.rate > 0.5 ? Math.max(2, Math.round((p.rate / total) * 100)) : 0}%`,
       rateText: fmtRate(p.rate),
@@ -69,8 +84,8 @@ export function activePathViews(s: AppState): PathView[] {
 }
 
 export function titleDotColor(s: AppState): string {
-  if (s.conn === 'on') return s.wifiDown ? 'var(--orange)' : 'var(--green)';
-  if (s.conn === 'connecting') return 'var(--orange)';
+  if (s.conn === 'on') return downPaths(s).length ? 'var(--orange)' : 'var(--green)';
+  if (s.conn === 'connecting' || s.conn === 'reconnecting') return 'var(--orange)';
   return 'var(--t2)';
 }
 
@@ -82,16 +97,17 @@ export interface StatusView {
 }
 
 export function statusView(s: AppState): StatusView {
-  if (s.conn === 'connecting') {
+  if (s.conn === 'connecting' || s.conn === 'reconnecting') {
     return { title: 'Connecting…', sub: s.connStep, subColor: 'var(--t2)', pulsing: true };
   }
   if (s.conn === 'on') {
+    const n = downPaths(s).length;
     return {
       title: 'Connected',
       sub:
         `Protected · ${fmtEl(s.elapsed)}` +
-        (s.wifiDown ? ' · 1 connection down, still protected' : ''),
-      subColor: s.wifiDown ? 'var(--orange)' : 'var(--green)',
+        (n ? ` · ${n} connection${n > 1 ? 's' : ''} down, still protected` : ''),
+      subColor: n ? 'var(--orange)' : 'var(--green)',
       pulsing: false,
     };
   }
@@ -103,36 +119,92 @@ export function statusView(s: AppState): StatusView {
   };
 }
 
+/** Settings can't change while a session is live (Android parity). */
+export const settingsLocked = (conn: ConnState): boolean =>
+  conn === 'connecting' || conn === 'on' || conn === 'reconnecting';
+
+export const schedulerLabel = (name: string): string =>
+  name === 'wlb' ? 'Throughput' : name === 'minrtt' ? 'Low latency' : name;
+
+/** null = nothing to warn about (the server applied the request, or hasn't reported yet). Redundant requests minrtt, so it needs `redundant` to be named. */
+export function schedulerBanner(st: SchedulerStatus | null, redundant: boolean): Banner | null {
+  if (!st || st.server === st.requested) return null;
+  if (st.server === null)
+    return { kind: 'warn', soft: true, text: "The server doesn't report its traffic mode — your choice may only affect uploads." };
+  return {
+    kind: 'warn',
+    soft: true,
+    text: `The server kept ${schedulerLabel(st.server)} — your ${redundant ? 'Redundant' : schedulerLabel(st.requested)} setting isn't applied. Check AllowClientScheduler on the server.`,
+  };
+}
+
+/** null = unknown (not connected, or the server didn't say). */
+export const schedulerApplied = (st: SchedulerStatus | null): boolean | null =>
+  st && st.server !== null ? st.server === st.requested : null;
+
+/**
+ * Banner for an engine message, or null for list-only. Generic ones (warn/error) fill an empty slot only;
+ * a generic error may also replace a soft banner (generic warning, scheduler) so one warning can't hide later errors.
+ */
+export function engineBanner(m: EngineMessage, shown: Banner | null): Banner | null {
+  if (m.code === 'redundant-paused')
+    return { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' };
+  if (m.code === 'redundant-resumed')
+    return { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' };
+  if (!m.notify || m.level === 'info' || (shown && !(m.level === 'error' && shown.soft))) return null;
+  const error = m.level === 'error';
+  return {
+    kind: m.level,
+    ...(error ? {} : { soft: true }),
+    text: `mqvpn reported ${error ? 'an error' : 'a warning'} — see Engine messages in Settings.`,
+  };
+}
+
 export const BANNER_BG: Record<'warn' | 'ok' | 'error', string> = {
   warn: 'var(--orange)',
   ok: 'var(--green)',
   error: 'var(--red)',
 };
 
-// Throughput chart geometry (Stats screen), verbatim from the mock.
-export const CHART_W = 336;
-export const CHART_H = 110;
+// Stats rate charts (Download / Upload): the total plus one line per carrying path over the
+// 60-sample window. Scale and x/y mapping as the mock's throughput chart.
+export const RATE_CHART_W = 336;
+export const RATE_CHART_H = 84;
 const CHART_CAP = 60;
 
-export interface ChartView {
-  dlPts: string;
-  ulPts: string;
-  dlArea: string;
+export type RateDir = 'dl' | 'ul';
+
+export interface RateChart {
+  total: string;
+  area: string;
+  paths: { id: string; color: string; pts: string }[];
+  /** y of the dashed top/mid gridlines and of the zero baseline */
+  grid: { top: number; mid: number; zero: number };
   yMaxLabel: string;
+  legend: { label: string; color: string; value: number }[];
 }
 
-export function chartView(s: AppState): ChartView {
-  const maxV = Math.max(20, ...s.dl, ...s.ul) * 1.2;
-  const px = (i: number) => (i / (CHART_CAP - 1)) * CHART_W;
-  const py = (v: number) => CHART_H - 4 - (v / maxV) * (CHART_H - 14);
+export function rateChart(s: AppState, dir: RateDir): RateChart {
+  const total = s[dir];
+  const series = (id: string) => s.perPath.map((x) => x[id]?.[dir] ?? 0); // absent = carried nothing
+  const shown = s.paths.filter((p) => series(p.id).some((v) => v > 0.5));
+  const maxV = Math.max(20, ...total, ...shown.flatMap((p) => series(p.id))) * 1.2;
+  const px = (i: number) => (i / (CHART_CAP - 1)) * RATE_CHART_W;
+  const py = (v: number) => RATE_CHART_H - 4 - (v / maxV) * (RATE_CHART_H - 14);
   const mk = (arr: number[]) =>
-    arr.map((v, i) => `${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(' ');
-  const dlPts = mk(s.dl.length ? s.dl : [0]);
+    (arr.length ? arr : [0]).map((v, i) => `${px(i).toFixed(1)},${py(v).toFixed(1)}`).join(' ');
+  const last = (arr: number[]) => (arr.length ? arr[arr.length - 1] : 0);
+  const totalPts = mk(total);
   return {
-    dlPts,
-    ulPts: mk(s.ul.length ? s.ul : [0]),
-    dlArea: `0,${CHART_H} ${dlPts} ${px(Math.max(0, s.dl.length - 1)).toFixed(1)},${CHART_H}`,
+    total: totalPts,
+    area: `0,${RATE_CHART_H} ${totalPts} ${px(Math.max(0, total.length - 1)).toFixed(1)},${RATE_CHART_H}`,
+    paths: shown.map((p) => ({ id: p.id, color: PATH_COLOR[p.kind], pts: mk(series(p.id)) })),
+    grid: { top: py(maxV), mid: py(maxV / 2), zero: py(0) },
     yMaxLabel: `${Math.round(maxV)} Mbps max`,
+    legend: [
+      { label: 'Total', color: 'var(--text)', value: last(total) },
+      ...shown.map((p) => ({ label: displayName(s.paths, p), color: PATH_COLOR[p.kind], value: last(series(p.id)) })),
+    ],
   };
 }
 
@@ -145,6 +217,11 @@ export function fmtEl(sec: number): string {
   const ss = s % 60;
   const p = (n: number) => String(n).padStart(2, '0');
   return h ? `${h}:${p(m)}:${p(ss)}` : `${p(m)}:${p(ss)}`;
+}
+
+export function fmtClock(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
 export function fmtMB(mb: number): string {

@@ -294,3 +294,10 @@ button {
   display: flex;
   flex-direction: column;
 }
+
+/* locked while connected: after the component rules so their cursor doesn't win */
+button:disabled,
+input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
