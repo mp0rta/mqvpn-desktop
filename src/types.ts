@@ -1,17 +1,24 @@
-export type ConnState = 'off' | 'connecting' | 'on';
-export type Role = 'use' | 'backup' | 'off';
+import type { ConnState, EngineMessage, PathStatus, Scheduler, SchedulerStatus } from './api';
+
+export type { ConnState, PathStatus, Scheduler };
+export type Role = 'use' | 'off';
 export type Screen = 'home' | 'paths' | 'stats' | 'settings';
-export type Scheduler = 'wlb' | 'minrtt' | 'backup_fec';
 export type BannerKind = 'warn' | 'ok' | 'error';
 export type PathKind = 'wifi' | 'cell' | 'eth';
 
 export interface Path {
-  id: PathKind;
+  /** Interface name (join key), e.g. en0. */
+  id: string;
+  kind: PathKind;
   name: string;
   dev: string;
   net: string;
   role: Role;
   avail: boolean;
+  /** Engine path status; null when no session path exists. */
+  status: PathStatus | null;
+  /** Was ok (active) at some point this session — gates the degraded rule. */
+  wasActive: boolean;
   /** Nominal capacity in Mbps driving the demo traffic simulation. */
   base: number;
   rate: number;
@@ -20,6 +27,8 @@ export interface Path {
 export interface Banner {
   text: string;
   kind: BannerKind;
+  /** Auto-dismissing notice (generic warning, scheduler): a generic error may replace it. */
+  soft?: boolean;
 }
 
 export interface Settings {
@@ -27,10 +36,11 @@ export interface Settings {
   authKey: string;
   insecure: boolean;
   killSwitch: boolean;
-  autoRe: boolean;
+  autoReconnect: boolean;
   dnsOn: boolean;
   dns: string;
-  sched: Scheduler;
+  scheduler: Scheduler;
+  redundant: boolean;
   ipv6: boolean;
 }
 
@@ -45,11 +55,18 @@ export interface AppState {
   banner: Banner | null;
   dl: number[];
   ul: number[];
+  /** Per-path Mbps for each sample of dl/ul (same index), keyed by path id. */
+  perPath: Record<string, { dl: number; ul: number }>[];
   totDl: number;
   totUl: number;
-  latency: number;
+  latency: number | null;
+  loss: number | null;
+  mqvpnVersion: string | null;
+  messages: EngineMessage[];
+  serverScheduler: SchedulerStatus | null;
   paths: Path[];
   settings: Settings;
   keyShown: boolean;
   advOpen: boolean;
+  msgsOpen: boolean;
 }

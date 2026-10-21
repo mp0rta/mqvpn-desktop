@@ -1,19 +1,19 @@
 <script lang="ts">
   import Segmented from '../components/Segmented.svelte';
-  import { pathViews } from '../derive';
+  import { pathViews, settingsLocked } from '../derive';
   import { pathIcon } from '../icons';
   import { app, setRole, simulateDrop } from '../store.svelte';
 
   const DEV = import.meta.env.DEV;
   const isOn = $derived(app.conn === 'on');
+  const locked = $derived(settingsLocked(app.conn));
 </script>
 
 <div style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 12px">
   <div style="font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -0.3px">Paths</div>
   <div style="font-size: 12.5px; color: var(--t2); line-height: 1.5">
-    <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic.
-    <b style="color: var(--text); font-weight: 600">Backup</b> stays ready and takes over instantly if a
-    connection fails.
+    <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic. If one
+    connection fails, the others take over. <b style="color: var(--text); font-weight: 600">Off</b> leaves it out.
   </div>
   {#each pathViews(app) as p (p.id)}
     <div
@@ -22,7 +22,7 @@
       style:opacity={p.opacity}
     >
       <div style="display: flex; align-items: center; gap: 10px">
-        {@html pathIcon(p.id, 22, p.color)}
+        {@html pathIcon(p.kind, 22, p.color)}
         <div style="flex: 1; min-width: 0">
           <div style="font-size: 14px; font-weight: 600; color: var(--text)">{p.name}</div>
           <div style="font-size: 11px; color: var(--t2)">{p.sub}</div>
@@ -30,9 +30,9 @@
         <div style="display: flex; align-items: center; gap: 6px">
           <span
             style="width: 8px; height: 8px; border-radius: 50%; transition: background 0.3s"
-            style:background={p.dotColor}
+            style:background={p.dot}
           ></span>
-          <span style="font-size: 12px; color: var(--t2)">{p.statusLabel}</span>
+          <span style="font-size: 12px; color: var(--t2)">{p.label}</span>
         </div>
       </div>
       {#if p.showBar}
@@ -50,7 +50,7 @@
         </div>
       {/if}
       {#if p.avail}
-        <Segmented value={p.role} onchange={(role) => setRole(p.id, role)} />
+        <Segmented value={p.role} onchange={(role) => setRole(p.id, role)} disabled={locked} />
       {/if}
     </div>
   {/each}
