@@ -87,7 +87,7 @@ export function toPaths(ifs: NetInterface[], ps: PathSnapshot[], prev: Path[]): 
       role: s?.role ?? 'off',
       avail: i.up,
       status,
-      wasActive: status !== null && ((old?.wasActive ?? false) || status === 'active'),
+      wasActive: s?.wasActive ?? false,
       base: 0,
       rate: old?.rate ?? 0,
     };

@@ -49,6 +49,7 @@ pub struct PathSnapshot {
     pub ifname: String,
     pub role: PathRole,
     pub status: Option<PathStatus>,
+    pub was_active: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -88,6 +89,7 @@ pub struct AppSettings {
     pub redundant: bool,
     pub ipv6: bool,
     pub path_roles: BTreeMap<String, PathRole>,
+    pub tray_speed: bool,
 }
 
 impl Default for AppSettings {
@@ -105,6 +107,7 @@ impl Default for AppSettings {
             redundant: false,
             ipv6: true,
             path_roles: BTreeMap::new(),
+            tray_speed: true,
         }
     }
 }

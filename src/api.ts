@@ -20,6 +20,7 @@ export interface PathSnapshot {
   ifname: string;
   role: PathRole;
   status: PathStatus | null;
+  wasActive: boolean; // carried traffic this session (backend-owned)
 }
 
 export interface StatsTick {
@@ -80,6 +81,7 @@ export interface AppSettings {
   scheduler: Scheduler;
   redundant: boolean;
   ipv6: boolean;
+  traySpeed: boolean; // ↓↑ Mbps beside the tray icon; tray only, not in the mqvpn config
   pathRoles: Record<string, PathRole>;
 }
 

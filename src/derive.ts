@@ -85,7 +85,8 @@ export function activePathViews(s: AppState): PathView[] {
 
 export function titleDotColor(s: AppState): string {
   if (s.conn === 'on') return downPaths(s).length ? 'var(--orange)' : 'var(--green)';
-  if (s.conn === 'connecting' || s.conn === 'reconnecting') return 'var(--orange)';
+  if (s.conn === 'connecting') return 'var(--accent)';
+  if (s.conn === 'reconnecting') return 'var(--red)';
   return 'var(--t2)';
 }
 

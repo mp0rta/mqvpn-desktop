@@ -31,6 +31,12 @@ test('unplugged path that was active degrades', () => {
   const s = state({ paths: [mk({ id: 'enp4s0', avail: false, status: 'active', wasActive: true }), mk({ id: 'enp5s0', status: 'active', wasActive: true })] });
   assert.equal(titleDotColor(s), 'var(--orange)');
 });
+test('title dot: one colour per state, same as the tray', () => {
+  assert.equal(titleDotColor(state({ conn: 'connecting' })), 'var(--accent)');
+  assert.equal(titleDotColor(state({ conn: 'reconnecting' })), 'var(--red)');
+  assert.equal(titleDotColor(state({ conn: 'off' })), 'var(--t2)');
+  assert.equal(titleDotColor(state({ conn: 'error' })), 'var(--t2)');
+});
 test('lost banner names remaining, ifname on name clash', () => {
   const a = mk({ id: 'enp4s0', dev: 'enp4s0', name: 'Ethernet', status: 'active', wasActive: true });
   const b = mk({ id: 'enp5s0', dev: 'enp5s0', name: 'Ethernet', status: 'active', wasActive: true });
