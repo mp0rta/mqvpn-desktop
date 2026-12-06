@@ -5,6 +5,9 @@ use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// Not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use.
+pub const TUN_NAME: &str = "mqvpn-desktop";
+
 pub fn settings_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
@@ -42,11 +45,16 @@ pub fn merge_patch(cur: &AppSettings, patch: Value) -> Result<AppSettings, ApiEr
         serde_json::from_value::<AppSettings>(m)
     };
     let all: Vec<_> = patch.iter().collect();
-    overlay(&all).map_err(|e| {
+    let s = overlay(&all).map_err(|e| {
         // serde's type errors don't name the field, so find it by trying each key alone
         let key = all.iter().find(|kv| overlay(&[**kv]).is_err()).map(|kv| kv.0.as_str()).unwrap_or("?");
         bad(format!("{key}: {e}"))
-    })
+    })?;
+    // mqvpn refuses host names and zoned addresses (fe80::1%eth0) with 1002; IpAddr rejects both too
+    if patch.contains_key("dns") && s.dns.parse::<std::net::IpAddr>().is_err() {
+        return Err(bad(format!("dns: not an IPv4 or IPv6 address: {}", s.dns)));
+    }
+    Ok(s)
 }
 
 pub fn role_of(s: &AppSettings, i: &NetInterface) -> PathRole {
@@ -68,7 +76,7 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
         // as mqvpn's Android app: bbr2 slows a path after random losses, which can leave it too slow for its full copy
         "cc": if s.redundant { "bbr" } else { "bbr2" },
         "request_server_scheduler": true,
-        "tun_name": "mqvpn0",
+        "tun_name": TUN_NAME,
         "log_level": "info",
         "paths": paths,
     });
@@ -123,7 +131,7 @@ mod tests {
         let v = mqvpn_config(&s, &[eth("enp4s0",true), eth("enp5s0",true), eth("enp6s0",false)]);
         assert_eq!(v, json!({"mode":"client","server_addr":"198.51.100.7:443","auth_key":"k",
             "insecure":false,"kill_switch":true,"reconnect":true,"reconnect_interval":5,"dns":["1.1.1.1"],
-            "scheduler":"minrtt","redundant":false,"cc":"bbr2","request_server_scheduler":true,"tun_name":"mqvpn0","log_level":"info",
+            "scheduler":"minrtt","redundant":false,"cc":"bbr2","request_server_scheduler":true,"tun_name":"mqvpn-desktop","log_level":"info",
             "paths":["enp4s0","enp6s0"]}));
     }
     #[test] fn config_redundant() {
@@ -178,6 +186,15 @@ mod tests {
         assert_eq!(merge_patch(&cur, json!([1])).unwrap_err().code, ErrorCode::InvalidSettings);
         let ok = merge_patch(&cur, json!({"dnsOn":false})).unwrap();
         assert_eq!(ok, AppSettings{ dns_on:false, ..cur });
+    }
+    #[test] fn merge_patch_dns_must_be_ip_literal() {
+        let cur = AppSettings::default();
+        for ok in ["9.9.9.9", "2606:4700:4700::1111"] {
+            assert_eq!(merge_patch(&cur, json!({"dns":ok})).unwrap().dns, ok);
+        }
+        for bad in ["dns.google", "fe80::1%eth0", "", " 1.1.1.1"] {
+            assert_eq!(merge_patch(&cur, json!({"dns":bad})).unwrap_err().code, ErrorCode::InvalidSettings, "{bad}");
+        }
     }
     #[test] fn session_config_is_private() {
         let d = tmp("session");

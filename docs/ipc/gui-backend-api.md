@@ -1,10 +1,22 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev9)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev10)
 
 Status: **draft for review** · Target: M2 (sidecar integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
 (the upstream mqvpn client-mode control IPC this backend consumes from Phase B).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev9 → rev10 (mqvpn #584, resident service, 2026-12-07):
+- §5, §9.2: with the resident service (mqvpn #584) the GUI cannot read the
+  client's stderr or its log (both readable by administrators only), so
+  `engine-message` comes from the CMP event log: `warning`/`error` events and
+  the two `multipath.redundant_*` events (§9.2.1). Fewer messages than the
+  Phase A log bridge: library and xquic diagnostics are not in the event log.
+- §8, §9.1.4: the TUN device is `mqvpn-desktop`, not mqvpn's default
+  `mqvpn0`, which `mqvpn-client@` units use; the two cannot both run with the
+  same name.
+- §8: `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address
+  literal (mqvpn refuses host names and zoned addresses with 1002).
 
 rev8 → rev9 (tray, 2026-12-04):
 - `AppSettings.traySpeed: boolean` (default `true`): the tray shows ↓↑ Mbps
@@ -264,7 +276,7 @@ export interface AppSettings {
   traySpeed: boolean;        // ↓↑ Mbps beside the tray icon (default true)
 }
 
-/** One mqvpn stderr warning/error (or redundant-mode notice). */
+/** One mqvpn warning/error or redundant-mode notice: a stderr line (Phase A, §9.1.3) or an event-log record (§9.2.1). */
 export interface EngineMessage {
   epochMs: number;
   level: 'info' | 'warn' | 'error';
@@ -349,7 +361,7 @@ Rules:
 | `stats-tick` | `StatsTick` | Every 500 ms while `conn === 'on'`. Stops in every other state. |
 | `reconnect-pending` | `{ delaySec, attempt }` | When auto-reconnect schedules a retry. `attempt` is backend-counted (the engine reports only `delaySec`). UI shows the retry countdown in the red banner. |
 | `backend-error` | `ApiError` | Any failure not tied to a `conn-state` transition (settings write failed, elevation refused, health check failed). |
-| `engine-message` | `EngineMessage` | One per mqvpn `[WRN]`/`[ERR]` stderr line and per redundant-mode notice (§9.1.3), in order. An append, not full state: the frontend appends it to its list (cap 200, drop oldest). |
+| `engine-message` | `EngineMessage` | Phase A: one per mqvpn `[WRN]`/`[ERR]` stderr line and per redundant-mode notice (§9.1.3). Resident service: one per event-log record of §9.2.1. In order. An append, not full state: the frontend appends it to its list (cap 200, drop oldest). |
 | `server-scheduler` | `SchedulerStatus` | Once per tunnel-up, when mqvpn reports which scheduler the server applied (§9.1.3). Full state; the latest wins. |
 
 Invariants:
@@ -460,12 +472,12 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `insecure` | `false`* | `insecure` |
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
-| `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn` |
+| `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn`; `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address literal (`invalid-settings`) |
 | `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — the bundled mqvpn (v0.18.0+) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = true`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler` (§9.1.3); companion §5.2 `tunnel.scheduler` (Phase B) is the structured source. |
 | `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; no RedundantPorts). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`. |
 | — (follows `redundant`) | — | `cc: "bbr"` when `redundant`, else `"bbr2"` (mqvpn's default) — mqvpn recommends `bbr` with redundant mode: `bbr2` slows a path after random losses, which can leave it too slow for its full copy. Covers what the client sends; the server keeps its own for downloads. |
 | `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
-| — | — | `tun_name: "mqvpn0"`, `log_level: "info"` (fixed; the GUI reads the TUN counters by name and parses `[INF]` lines, §9.1) |
+| — | — | `tun_name: "mqvpn-desktop"`, `log_level: "info"` (fixed; the GUI reads the TUN counters by name and parses `[INF]` lines, §9.1) |
 | `traySpeed` | `true` | — (the backend's tray reads it; changeable while connected) |
 | `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
 
@@ -559,7 +571,7 @@ and the reconnect delay has no IPC source.
    `tls-failed` error). The two parses are otherwise independent: a line may
    produce both.
 4. Stats: tunnel-wide rates (`dlMbps`/`ulMbps`) and session totals come from
-   the TUN device counters (`mqvpn0`, `/proc/net/dev`; `GetIfEntry2` on
+   the TUN device counters (`mqvpn-desktop`, `/proc/net/dev`; `GetIfEntry2` on
    Windows), which count tunnel payload only. Per-path rates are the tunnel
    total split by each `paths`-member NIC's share of the summed NIC counters
    (per direction; 0 when no member NIC moved bytes), so they always sum to
@@ -579,6 +591,29 @@ tick for real per-path counters, latency, and loss, and uses IPC
 `disconnect`. Lifecycle edges stay log-sourced (top of §9). The log bridge
 remains the full fallback. `Snapshot.backend.ipc` tells the UI which mode is
 active.
+
+#### 9.2.1 Engine messages from the event log (resident service)
+
+With the resident service (mqvpn #584) the client runs as a system service
+and the GUI talks to it over the client management socket (CMP). Its stderr
+and log file are readable by administrators only, so the log bridge of
+§9.1.3 has no input, and `engine-message` comes from the CMP event log
+(`events.subscribe`; after a reconnect of the socket, `since` = the last
+`sequence` seen, so no record is lost or repeated). Mapping per event record
+(mqvpn `docs/client-mgmt-api.md` §8):
+
+| Event record | `EngineMessage` |
+|---|---|
+| `type` `multipath.redundant_paused` | level `warn`, code `redundant-paused`, `notify: true` |
+| `type` `multipath.redundant_resumed` | level `info`, code `redundant-resumed`, `notify: true` |
+| other, `severity` `warning` / `error` | level `warn` / `error`, code `null`; `notify: false` for `session.*` and `path.*` (they already drive `conn-state`, `reconnect-pending` and the failover banner), `true` for any other type |
+| other, `severity` `info` | none |
+
+`epochMs` is the record's `timestamp`, `text` its `message`. A redundant
+banner is also cleared by any `session.*` event: the service resets the
+paused state without an event when the session leaves `connected`. Library
+and xquic diagnostics are not in the event log, so the list holds fewer
+messages than in Phase A.
 
 ### 9.3 Phase C
 
