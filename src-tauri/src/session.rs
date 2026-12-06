@@ -135,7 +135,7 @@ fn pump(app: AppHandle, mut child: Child, cfg: PathBuf) {
 /// 500 ms loop: interface changes always, stats only while on (§5).
 pub fn tick(app: AppHandle) {
     let b = app.state::<Backend>();
-    let mut meter = RateMeter::new("mqvpn0");
+    let mut meter = RateMeter::new(settings::TUN_NAME);
     loop {
         thread::sleep(Duration::from_millis(500));
         let ifs = netif::list_interfaces(Path::new(SYS_NET));
