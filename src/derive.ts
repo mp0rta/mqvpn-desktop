@@ -148,10 +148,6 @@ export const schedulerApplied = (st: SchedulerStatus | null): boolean | null =>
  * a generic error may also replace a soft banner (generic warning, scheduler) so one warning can't hide later errors.
  */
 export function engineBanner(m: EngineMessage, shown: Banner | null): Banner | null {
-  if (m.code === 'redundant-paused')
-    return { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' };
-  if (m.code === 'redundant-resumed')
-    return { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' };
   if (!m.notify || m.level === 'info' || (shown && !(m.level === 'error' && shown.soft))) return null;
   const error = m.level === 'error';
   return {
@@ -159,6 +155,14 @@ export function engineBanner(m: EngineMessage, shown: Banner | null): Banner | n
     ...(error ? {} : { soft: true }),
     text: `mqvpn reported ${error ? 'an error' : 'a warning'} — see Engine messages in Settings.`,
   };
+}
+
+/** undefined = leave the banner alone. Resumed is announced only while connected: mqvpn resets the flag silently when the session leaves `connected`. */
+export function redundantBanner(paused: boolean, conn: ConnState): Banner | undefined {
+  if (paused)
+    return { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' };
+  if (conn === 'on') return { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' };
+  return undefined;
 }
 
 export const BANNER_BG: Record<'warn' | 'ok' | 'error', string> = {

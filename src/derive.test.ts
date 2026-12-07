@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  engineBanner, failoverBanner, fmtClock, pathStatus, RATE_CHART_H, rateChart, schedulerApplied, schedulerBanner,
+  engineBanner, failoverBanner, fmtClock, pathStatus, RATE_CHART_H, rateChart, redundantBanner, schedulerApplied, schedulerBanner,
   schedulerLabel, settingsLocked, titleDotColor,
 } from './derive.ts';
 import type { EngineMessage, SchedulerStatus } from './api.ts';
@@ -119,11 +119,18 @@ test('scheduler banner names Redundant when that mode was chosen (it requests mi
 test('scheduler applied note: true / false / unknown', () => {
   assert.deepEqual([sch('wlb'), sch('minrtt'), sch(null), null].map(schedulerApplied), [true, false, null, null]);
 });
-const msg = (over: Partial<EngineMessage> = {}): EngineMessage => ({ epochMs: 0, level: 'warn', text: 't', code: null, notify: true, ...over });
+const msg = (over: Partial<EngineMessage> = {}): EngineMessage => ({ epochMs: 0, level: 'warn', text: 't', notify: true, ...over });
 const shown: Banner = { kind: 'ok', text: 'x' };
-test('redundant notices are curated banners that replace whatever is shown', () => {
-  assert.deepEqual(engineBanner(msg({ code: 'redundant-paused' }), shown), { kind: 'warn', text: 'Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can.' });
-  assert.deepEqual(engineBanner(msg({ level: 'info', code: 'redundant-resumed' }), shown), { kind: 'ok', text: 'Redundant resumed — sending copies on every connection again.' });
+test('redundant banner follows the level', () => {
+  assert.equal(redundantBanner(true, 'on')?.kind, 'warn');
+  assert.equal(redundantBanner(false, 'on')?.kind, 'ok');
+  assert.equal(redundantBanner(false, 'reconnecting'), undefined);
+});
+test('engine messages without notify stay list-only', () => {
+  assert.equal(engineBanner({ epochMs: 1, level: 'warn', text: 't', notify: false }, null), null);
+});
+test('scheduler banner names an unknown requested scheduler as it is', () => {
+  assert.match(schedulerBanner({ requested: 'rap', server: 'minrtt' }, false)!.text, /rap/);
 });
 test('generic engine banners: by level; warnings are soft (replaceable), errors are not', () => {
   assert.deepEqual(engineBanner(msg(), null), { kind: 'warn', soft: true, text: 'mqvpn reported a warning — see Engine messages in Settings.' });

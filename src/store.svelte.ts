@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, SchedulerStatus, Snapshot } from './api';
 import { cmd, start, toPaths, type BackendEvent } from './backend';
-import { engineBanner, failoverBanner, schedulerBanner } from './derive';
+import { engineBanner, failoverBanner, redundantBanner, schedulerBanner } from './derive';
 import type { AppState, Banner, Path, Role, Screen, Settings } from './types';
 
 // Inside Tauri the backend events drive the state; in a plain browser the mock
@@ -301,6 +301,7 @@ const STEP: Record<ConnPhase, string> = {
 };
 let phase: ConnPhase | null | undefined;
 let connectedAtMs: number | null = null;
+let sessionSeq: number | undefined;
 
 function applyConn(e: ConnStateEvent) {
   const prev = app.conn;
@@ -313,19 +314,22 @@ function applyConn(e: ConnStateEvent) {
     if (e.phase === 'authenticating') timers.push(setTimeout(() => (app.connStep = 'Authenticating…'), 650));
     phase = e.phase;
   }
-  if (e.conn === 'on' && prev !== 'on') {
-    app.elapsed = 0;
+  // a new session (sessionSeq changed) starts with empty charts and message list
+  if (e.sessionSeq !== sessionSeq) {
+    sessionSeq = e.sessionSeq;
+    app.messages = [];
+    app.serverScheduler = null;
     app.dl = [];
     app.ul = [];
     app.perPath = [];
     app.totDl = 0;
     app.totUl = 0;
+    app.elapsed = 0;
     app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
   }
-  // leaving reconnecting drops the countdown; leaving on drops stale failover copy
-  if ((prev === 'reconnecting' || prev === 'on') && e.conn !== prev) setBanner(null);
-  // §5: a new session empties the list; the scheduler report ends with the session
-  if (e.conn === 'connecting' && (prev === 'off' || prev === 'error')) app.messages = [];
+  // leaving reconnecting drops the countdown; leaving on drops stale failover copy; error ends by itself
+  if ((prev === 'reconnecting' || prev === 'on' || prev === 'error') && e.conn !== prev) setBanner(null);
+  // the scheduler report ends with the session
   if (e.conn === 'off' || e.conn === 'error') app.serverScheduler = null;
   if (e.error) errorBanner(e.error);
 }
@@ -336,14 +340,21 @@ function applyScheduler(st: SchedulerStatus | null) {
   if (b) setBanner(b, NOTICE_MS);
 }
 
+function applyRedundant(paused: boolean) {
+  const b = redundantBanner(paused, app.conn);
+  if (b) setBanner(b, b.kind === 'ok' ? 3500 : undefined);
+}
+
 function applySnapshot(s: Snapshot, settings: AppSettings) {
   const { pathRoles: _, ...rest } = settings;
   app.settings = { ...app.settings, ...rest, authKey: rest.authKey ?? '' };
   app.mqvpnVersion = s.backend.mqvpnVersion;
-  applyConn({ conn: s.conn, phase: s.phase, connectedAtMs: s.connectedAtMs });
+  sessionSeq = s.sessionSeq; // before applyConn, so it does not wipe s.messages
+  applyConn({ conn: s.conn, phase: s.phase, connectedAtMs: s.connectedAtMs, sessionSeq: s.sessionSeq, error: s.error ?? undefined });
   applyPaths(toPaths(s.interfaces, s.paths, app.paths));
   app.messages = s.messages;
   applyScheduler(s.serverScheduler);
+  if (s.redundantPaused) applyRedundant(true);
 }
 
 function applyEvent(e: BackendEvent) {
@@ -379,10 +390,14 @@ function applyEvent(e: BackendEvent) {
     case 'engine-message': {
       app.messages = [...app.messages, e.payload].slice(-200);
       const b = engineBanner(e.payload, app.banner);
-      // curated redundant notices keep the usual rules (ok fades, paused stays); generic ones time out
-      if (b) setBanner(b, e.payload.code ? (b.kind === 'ok' ? 3500 : undefined) : NOTICE_MS);
+      if (b) setBanner(b, NOTICE_MS);
       return;
     }
+    case 'redundant':
+      return applyRedundant(e.payload.paused);
+    case 'backend-info':
+      app.mqvpnVersion = e.payload.mqvpnVersion;
+      return;
     case 'server-scheduler':
       return applyScheduler(e.payload);
   }
