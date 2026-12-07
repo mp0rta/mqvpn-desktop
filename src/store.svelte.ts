@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS: Settings = {
   scheduler: 'wlb',
   redundant: false,
   ipv6: true,
+  traySpeed: true,
 };
 
 // Real mode shows blanks until get_settings answers; the mock's demo values never leak in.

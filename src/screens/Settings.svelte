@@ -19,7 +19,7 @@
   </div>
 {/snippet}
 
-{#snippet toggleRow(title: string, caption: string | null, on: boolean, onclick: () => void, last: boolean)}
+{#snippet toggleRow(title: string, caption: string | null, on: boolean, onclick: () => void, last: boolean, lockable = true)}
   <div
     style="display: flex; align-items: center; gap: 12px; padding: 11px 0"
     style:border-bottom={last ? 'none' : '1px solid var(--sep)'}
@@ -30,7 +30,7 @@
         <div style="font-size: 11px; color: var(--t2); margin-top: 2px; line-height: 1.4">{caption}</div>
       {/if}
     </div>
-    <Toggle {on} {onclick} disabled={locked} />
+    <Toggle {on} {onclick} disabled={lockable && locked} />
   </div>
 {/snippet}
 
@@ -160,6 +160,14 @@
         () => setSettings({ dnsOn: !s.dnsOn }),
         true,
       )}
+    </div>
+  </div>
+
+  <div style="display: flex; flex-direction: column; gap: 7px">
+    {@render sectionLabel('Menu bar')}
+    <div class="card" style="padding: 4px 14px">
+      <!-- tray only: stays live while connected -->
+      {@render toggleRow('Show speed in menu bar', null, s.traySpeed, () => setSettings({ traySpeed: !s.traySpeed }), true, false)}
     </div>
   </div>
 

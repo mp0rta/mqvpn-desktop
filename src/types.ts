@@ -43,6 +43,7 @@ export interface Settings {
   scheduler: Scheduler;
   redundant: boolean;
   ipv6: boolean;
+  traySpeed: boolean;
 }
 
 export interface AppState {

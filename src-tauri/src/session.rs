@@ -27,7 +27,7 @@ impl Backend {
         Self { core: Mutex::new(core), stdin: Mutex::new(None), settings_file }
     }
 
-    fn core(&self) -> MutexGuard<'_, Core> { self.core.lock().unwrap_or_else(PoisonError::into_inner) }
+    pub(crate) fn core(&self) -> MutexGuard<'_, Core> { self.core.lock().unwrap_or_else(PoisonError::into_inner) }
     fn stdin(&self) -> MutexGuard<'_, Option<ChildStdin>> { self.stdin.lock().unwrap_or_else(PoisonError::into_inner) }
 
     /// App quit: ask the helper to stop (stdin EOF) and give the reader thread up to 4 s to see it exit.
@@ -58,7 +58,7 @@ pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
@@ -146,9 +146,11 @@ pub fn tick(app: AppHandle) {
                 .filter(|p| p.role != PathRole::Off).map(|p| p.ifname).collect();
             let tick = fs::read_to_string("/proc/net/dev").ok()
                 .and_then(|s| meter.sample(now_ms(), &parse_proc_net_dev(&s), &members));
+            if tick.is_some() { core.stats.clone_from(&tick); }
             outs.extend(tick.map(Out::Stats));
         } else {
             meter.reset();
+            core.stats = None;
         }
         emit_all(&app, outs);
     }
