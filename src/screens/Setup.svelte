@@ -1,7 +1,7 @@
 <script lang="ts">
   import Segmented from '../components/Segmented.svelte';
   import Toggle from '../components/Toggle.svelte';
-  import { pathViews } from '../derive';
+  import { pathViews, shownRole } from '../derive';
   import { mergeDiagram, pathIcon } from '../icons';
   import { app, finishSetup, obBack, obNext, setSettings, setShownRole, toggleKeyShown } from '../store.svelte';
 
@@ -121,7 +121,7 @@
             </div>
           </div>
           {#if p.avail}
-            <Segmented value={p.role} onchange={(role) => setShownRole(p.id, role, false)} />
+            <Segmented value={shownRole(p, false)} onchange={(r) => setShownRole(p.id, r, false)} />
           {/if}
         </div>
       {/each}
