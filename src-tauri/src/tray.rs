@@ -194,6 +194,7 @@ fn plan(old: Option<&View>, v: &View) -> Plan {
 pub struct Tray {
     icon: TrayIcon,
     shown: Option<View>,
+    menu: Option<Menu<tauri::Wry>>,
     header: Option<IconMenuItem<tauri::Wry>>,
     rate: Option<MenuItem<tauri::Wry>>,
     paths: Vec<MenuItem<tauri::Wry>>,
@@ -203,7 +204,7 @@ impl Tray {
     pub fn new(app: &AppHandle) -> tauri::Result<Self> {
         let icon = TrayIconBuilder::with_id("main").icon(icon(Tone::Off)).tooltip("mqvpn")
             .on_menu_event(on_menu).build(app)?;
-        Ok(Self { icon, shown: None, header: None, rate: None, paths: vec![] })
+        Ok(Self { icon, shown: None, menu: None, header: None, rate: None, paths: vec![] })
     }
 
     /// Shows what changed whenever the worker signals, and each second while a clock, countdown
@@ -241,9 +242,19 @@ impl Tray {
         if p.title { self.icon.set_title((!v.title.is_empty()).then_some(v.title.as_str()))?; }
         if p.tooltip { self.icon.set_tooltip(Some(&v.tooltip))?; }
         if !p.rebuild {
-            if let Some(h) = &self.header {
-                if p.dot { h.set_icon(Some(dot(v.tone)))?; }
-                h.set_text(&v.header)?;
+            if let (Some(h), Some(m)) = (&self.header, &self.menu) {
+                // muda's GTK IconMenuItem keeps its label in a box and set_text misses it: swap the row
+                if cfg!(target_os = "linux") {
+                    if p.dot || h.text()? != v.header {
+                        let new = IconMenuItem::new(app, &v.header, false, Some(dot(v.tone)), None::<&str>)?;
+                        m.remove(h)?;
+                        m.insert(&new, 0)?;
+                        self.header = Some(new);
+                    }
+                } else {
+                    if p.dot { h.set_icon(Some(dot(v.tone)))?; }
+                    h.set_text(&v.header)?;
+                }
             }
             if let (Some(r), Some(t)) = (&self.rate, &v.rate) { r.set_text(t)?; }
             for (item, t) in self.paths.iter().zip(&v.paths) { item.set_text(t)?; }
@@ -270,8 +281,9 @@ impl Tray {
             items.extend(paths.iter().map(|p| p as &dyn IsMenuItem<tauri::Wry>));
         }
         items.extend([&s2 as &dyn IsMenuItem<tauri::Wry>, &action, &s3, &open, &s4, &quit]);
-        self.icon.set_menu(Some(Menu::with_items(app, &items)?))?;
-        (self.header, self.rate, self.paths) = (Some(header), rate, paths);
+        let menu = Menu::with_items(app, &items)?;
+        self.icon.set_menu(Some(menu.clone()))?;
+        (self.menu, self.header, self.rate, self.paths) = (Some(menu), Some(header), rate, paths);
         Ok(())
     }
 }
