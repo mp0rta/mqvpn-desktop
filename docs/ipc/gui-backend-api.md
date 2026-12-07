@@ -19,6 +19,12 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
 - The Backup role returns, reversing D8 (rev6): `pathRoles` stays
   `use` / `off`, and `pathBackup` (absent = cellular) says which interfaces
   are backups under the Backup split.
+- §4: `set_path_role` takes an optional `backup`; absent leaves the flag
+  as stored, so Off then Use keeps an interface among the backups.
+- §10: a `standby` path is not down (idle by design under Backup, and again
+  after a failback).
+- §11: how the GUI derives Use / Backup / Off from `role`, `backup` and the
+  split.
 - Grounding: needs mqvpn `main` at commit 4ef2775 for these keys.
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
@@ -408,7 +414,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | `get_snapshot` | — | `Snapshot` | Called on mount / reload after subscribing (§1.2). Never fails; degraded fields are `null`. |
 | `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
-| `set_path_role` | `{ ifname, role }` | `()` | Persists the desired role; applies at the next connect (below). Confirmed via `path-update`. |
+| `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
 | `save_settings` | `{ patch: Partial<AppSettings> }` | `AppSettings` | Merge-write to the settings store (§8). Returns effective settings (`authKey` absent). Fields apply at next connect (§8); a live session is never disturbed. |
 
@@ -817,7 +823,7 @@ clock did not advance; the latter leaves the last tick in place.
 
 | Mock element (design README) | API source |
 |---|---|
-| Title-bar status dot (and tray icon) | `conn-state.conn` (+ degraded: while `on`, a `use` path with `wasActive` that is no longer active — interface down or status not `active` — from `path-update`; a path that never became active does not count) |
+| Title-bar status dot (and tray icon) | `conn-state.conn` (+ degraded: while `on`, a `use` path with `wasActive` that is no longer active — interface down or status neither `active` nor `standby` (idle by design) — from `path-update`; a path that never became active does not count) |
 | Tray icon + Connect/Disconnect menu (M3) | same sources as title dot; menu → `connect`/`disconnect` |
 | Home connect button / status title | `conn-state` |
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |
@@ -843,6 +849,13 @@ clock did not advance; the latter leaves the last tick in place.
 | Demo: simulate a Wi‑Fi drop (dev builds) | frontend-only: dev builds retain the mock store's simulation; not a backend API (an unprivileged backend cannot induce a real drop) |
 
 ## 11. Path presentation mapping (normative)
+
+Role shown: `off` when `role == 'off'`; otherwise, while the split on screen
+is Backup (`scheduler: failover`, `redundant: false`), "Backup" when
+`backup`, else "Use"; under any other split "Use" (`backup` is kept, not
+shown). Setting "Backup" sends `{ role: 'use', backup: true }`, "Use" under
+Backup `{ role: 'use', backup: false }`, "Off" `{ role: 'off' }`; Use / Off
+outside Backup and on Setup send no `backup`.
 
 Evaluated top-down per path; first match wins:
 

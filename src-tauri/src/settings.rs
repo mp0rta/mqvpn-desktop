@@ -100,6 +100,14 @@ pub fn role_of(s: &AppSettings, i: &NetInterface) -> PathRole {
     s.path_roles.get(&i.ifname).cloned().unwrap_or(PathRole::Use)
 }
 
+/// As mobile's `DemoSettings.withRole`: Off leaves the backup flag alone, so switching back on keeps it.
+pub fn with_role(s: &AppSettings, ifname: &str, role: PathRole, backup: Option<bool>) -> AppSettings {
+    let mut next = s.clone();
+    next.path_roles.insert(ifname.to_string(), role);
+    if let Some(b) = backup { next.path_backup.insert(ifname.to_string(), b); }
+    next
+}
+
 pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     let on = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off);
     let (mut paths, mut backups): (Vec<&str>, Vec<&str>) = if backup_mode(s) {
@@ -267,6 +275,20 @@ mod tests {
             let len = |k: &str| v.get(k).and_then(|a| a.as_array()).map_or(0, |a| a.len());
             assert_eq!((len("paths"), len("backup_paths")), (kp, kb), "{p}+{b}");
         }
+    }
+    #[test] fn role_keeps_backup() {
+        let w = cell("wwan0");
+        let s = with_role(&AppSettings::default(), "eth0", PathRole::Use, Some(true));
+        let s = with_role(&s, "eth0", PathRole::Off, None);
+        let s = with_role(&s, "eth0", PathRole::Use, None);
+        assert!(is_backup(&s, &eth("eth0", true)), "Off leaves it among the backups");
+        assert_eq!(role_of(&s, &eth("eth0", true)), PathRole::Use);
+        assert!(is_backup(&s, &w));
+        assert!(!is_backup(&with_role(&s, "wwan0", PathRole::Use, Some(false)), &w));
+        // every interface a backup: the engine uses them together
+        let all = with_role(&AppSettings { scheduler: Scheduler::Failover, ..s }, "eth1", PathRole::Use, Some(true));
+        let v = mqvpn_config(&all, &[eth("eth1", true), w]);
+        assert_eq!((&v["paths"], &v["backup_paths"]), (&json!([]), &json!(["eth1", "wwan0"])));
     }
     #[test] fn config_features() {
         let s = AppSettings { reorder_enabled: true, reorder_profile: ReorderProfile::FiberLte, reorder_ports: "443, 4500,443,abc".into(),
