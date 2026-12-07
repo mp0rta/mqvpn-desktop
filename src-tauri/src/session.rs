@@ -226,12 +226,10 @@ pub fn disconnect(b: State<'_, Backend>) -> Result<(), ApiError> {
 }
 
 #[tauri::command(async)]
-pub fn set_path_role(app: AppHandle, b: State<'_, Backend>, ifname: String, role: PathRole) -> Result<(), ApiError> {
+pub fn set_path_role(app: AppHandle, b: State<'_, Backend>, ifname: String, role: PathRole, backup: Option<bool>) -> Result<(), ApiError> {
     let mut core = b.core();
-    let mut next = core.settings.clone();
-    next.path_roles.insert(ifname.clone(), role.clone());
-    persist(&app, &b, &next)?;
-    let outs = core.set_role(&ifname, role);
+    persist(&app, &b, &settings::with_role(&core.settings, &ifname, role.clone(), backup))?;
+    let outs = core.set_role(&ifname, role, backup);
     emit_all(&app, outs);
     Ok(())
 }

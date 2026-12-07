@@ -57,6 +57,7 @@ pub struct NetInterface {
 pub struct PathSnapshot {
     pub ifname: String,
     pub role: PathRole,
+    pub backup: bool,
     pub status: Option<PathStatus>,
     pub was_active: bool,
 }
