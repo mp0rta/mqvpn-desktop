@@ -25,6 +25,10 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
   after a failback).
 - §11: how the GUI derives Use / Backup / Off from `role`, `backup` and the
   split.
+- §10 / §11: no failover banner under the Backup split; rows for the Paths
+  role control and intro line, the four split rows, the redundant and
+  reorder port fields, TCP boost, packet size, the field errors and the
+  dimmed connect button; the scheduler label maps `failover` → "Backup".
 - Grounding: needs mqvpn `main` at commit 4ef2775 for these keys.
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
@@ -831,14 +835,22 @@ clock did not advance; the latter leaves the last tick in place.
 | ↓/↑ Mbps cards | `stats-tick.dlMbps/ulMbps` |
 | "Using N of M connections" + bars | `stats-tick.perPath` — carrying = `dlMbps + ulMbps > 1`; share = path rate / total |
 | Paths cards: status dot/label | §11 mapping over `path-update` |
-| Use/Off segmented | `set_path_role` → confirmed by `path-update` |
-| Settings lock | `conn-state.conn` ∈ {`connecting`, `on`, `reconnecting`}: every Settings control and the Paths Use/Off control are disabled, and Settings shows "Disconnect to change settings." at the top |
-| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", anything else → the raw name; `<requested label>` is "Redundant" when `settings.redundant` (it requests `minrtt`). Both banners auto-dismiss after 8 s and are soft (a generic error may replace them) |
+| Paths role segmented (Use / Backup / Off under the Backup split, else Use / Off; Setup: Use / Off under every split) | §11 over `path-update` (`role`, `backup`) and `settings` (split); `set_path_role` → confirmed by `path-update` |
+| Paths intro line | `settings` split: Backup → "Use carries your traffic. Backup stays idle until no Use connection works. Off leaves it out."; else the Use / Off line |
+| Settings lock | `conn-state.conn` ∈ {`connecting`, `on`, `reconnecting`}: every Settings control and the Paths role control are disabled, and Settings shows "Disconnect to change settings." at the top |
+| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", `failover` → "Backup", anything else → the raw name; `<requested label>` is "Redundant" when `settings.redundant` (it requests `minrtt`). Both banners auto-dismiss after 8 s and are soft (a generic error may replace them) |
 | Settings "✓ applied by the server" | `serverScheduler` while connected, on the selected "How traffic is split" row: equal → "✓ applied by the server" (`--t2`); different → "not applied by the server" (`--orange`); unknown (`null`) or not connected → nothing |
+| Settings "How traffic is split" rows | `settings.scheduler` + `redundant` (§8 radio): Throughput, Low latency, Redundant, Backup |
+| Settings Redundant "UDP ports" field | `settings.redundantPorts`, shown under the selected Redundant row; helper "Leave empty to copy all UDP. Up to 16 ports, comma-separated." or the field error (frontend rule, same as `save_settings`) |
+| Settings "Choose backup connections ›" | frontend-only: under the selected Backup row, switches to Paths |
+| Settings "Smooth out packet order" + Profile, "UDP ports" | `settings.reorderEnabled` / `reorderProfile` / `reorderPorts`; open while on; field error or helper "Comma-separated, e.g. 443"; warnings (`--orange`) "Only the first 16 ports take effect" (more than 16 distinct valid ports) and "Invalid ports ignored: …" (frontend scan of the text) |
+| Settings "TCP boost" + "TCP mode" | `settings.hybridEnabled` / `hybridTcpMode`; caption "Carry TCP over its own lane — `<Auto\|Stream\|Raw>`"; open while on |
+| Settings "Adjust packet size automatically" | `settings.pmtud` |
+| Settings field errors (`--red`) and Home connect dimmed | frontend rule (§8, as `save_settings` checks): an invalid field holds back its own group from saving; while any field is invalid and `conn` is `off`/`error`, the connect button is at 50 % opacity and does nothing |
 | Settings "Engine messages (N)" list | `Snapshot.messages` + `engine-message`; newest first; row = time `HH:MM:SS` from `epochMs`, level dot (error `--red`, warn `--orange`, info `--t2`), `text`; empty → "No messages." |
 | Redundant banners | `redundant` (and `Snapshot.redundantPaused` on load): `paused: true` → warn "Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can."; `paused: false` while `on` → ok "Redundant resumed — sending copies on every connection again."; `paused: false` in any other state → no banner (mqvpn resets the pause without notice when the session leaves `connected`) |
 | Engine message banners | `engine-message` with `notify: true` → error "mqvpn reported an error — see Engine messages in Settings." / warn "mqvpn reported a warning — see Engine messages in Settings.". The generic two auto-dismiss after 8 s and fill an empty slot only, except that a generic error also replaces a generic warning or a scheduler banner; they never replace failover, reconnect, TLS, redundant or another generic error banner |
-| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over |
+| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over; never shown under the Backup split (the Paths status and rate bar carry the change) |
 | Reconnect banner + countdown | `reconnect-pending` |
 | Stats Download/Upload charts + details | `stats-tick` — totals from `dlMbps`/`ulMbps`, one line per path from `perPath[].dlMbps`/`ulMbps` (60-sample ring, frontend) |
 | Stats Latency / Packet loss | `stats-tick.latencyMs` / `lossPct` — real values from the service's per-path srtt and datagram counters (§9.6); `null` → "—" |
@@ -855,7 +867,9 @@ is Backup (`scheduler: failover`, `redundant: false`), "Backup" when
 `backup`, else "Use"; under any other split "Use" (`backup` is kept, not
 shown). Setting "Backup" sends `{ role: 'use', backup: true }`, "Use" under
 Backup `{ role: 'use', backup: false }`, "Off" `{ role: 'off' }`; Use / Off
-outside Backup and on Setup send no `backup`.
+outside Backup and on Setup send no `backup`. Under Backup a path leaving or
+returning to `active` raises no failover banner (§10); its row here carries
+the change.
 
 Evaluated top-down per path; first match wins:
 

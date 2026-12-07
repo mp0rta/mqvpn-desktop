@@ -2,10 +2,12 @@
   import ShareRow from '../components/ShareRow.svelte';
   import { activePathViews, fmtMbps, statusView } from '../derive';
   import { crossedShieldIcon, powerIcon } from '../icons';
-  import { app, nav, toggleConn } from '../store.svelte';
+  import { app, canConnect, nav, toggleConn } from '../store.svelte';
 
   const isOn = $derived(app.conn === 'on');
   const isConnecting = $derived(app.conn === 'connecting');
+  // toggleConn ignores the click then (mobile `HomeScreen.kt` canConnect)
+  const blocked = $derived((app.conn === 'off' || app.conn === 'error') && !canConnect());
   const status = $derived(statusView(app));
   const active = $derived(activePathViews(app));
   const dlNow = $derived(app.dl.length ? app.dl[app.dl.length - 1] : 0);
@@ -17,6 +19,7 @@
   <button
     class="connect-btn"
     onclick={toggleConn}
+    style:opacity={blocked ? 0.5 : undefined}
     style:background={isOn ? 'var(--green)' : 'var(--accent)'}
     style:box-shadow="0 10px 30px {isOn ? 'rgba(52,199,89,0.35)' : 'rgba(0,113,227,0.3)'}"
   >
