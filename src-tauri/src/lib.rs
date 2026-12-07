@@ -1,5 +1,6 @@
 // Backend: owns connection state, runs the elevated mqvpn session (docs/ipc/gui-backend-api.md §9.1)
 // and bridges it to the frontend via the commands (§4) and events (§5) in `session`.
+mod cmp;
 mod core;
 mod counters;
 mod model;
