@@ -226,7 +226,7 @@ impl Tray {
                 let core = b.core();
                 let v = view(&core.snapshot(), core.down_paths().len(), core.stats.as_ref(), core.retry_at_ms, session::now_ms());
                 (v, matches!(core.conn, ConnState::On | ConnState::Connecting | ConnState::Reconnecting))
-            }; // lock dropped here: tray calls wait on the main thread, which takes the lock at quit
+            }; // lock dropped here: tray calls wait on the main thread, and the worker and every command need the lock meanwhile
             self.show(&app, v);
             let t = Duration::from_secs(if live { 1 } else { 3600 });
             if let Err(RecvTimeoutError::Disconnected) = signal.recv_timeout(t) { return; }

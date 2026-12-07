@@ -277,6 +277,31 @@ mod tests {
     }
 
     #[test]
+    fn states_map_to_the_contract() {
+        let state = |s: &str| view(&status_with(|v| v["session"]["state"] = json!(s))).unwrap().state;
+        assert_eq!(["closed", "starting", "connecting", "authenticating", "tunnel_ready", "connected", "reconnecting"].map(state),
+            [EngineState::Closed, EngineState::Closed, EngineState::Connecting, EngineState::Authenticating,
+             EngineState::TunnelReady, EngineState::Connected, EngineState::Reconnecting]);
+        let v = view(&status_with(|v| {
+            v["paths"] = json!([{"interface": "a", "state": "standby"}, {"interface": "b", "state": "degraded"}, {"interface": "c", "state": "closed"}]);
+            v["multipath"]["redundant_paused"] = json!(true);
+            v["multipath"]["scheduler"].as_object_mut().unwrap().remove("requested");
+        })).unwrap();
+        assert_eq!(v.paths.iter().map(|p| p.1.clone()).collect::<Vec<_>>(), [PathStatus::Standby, PathStatus::Degraded, PathStatus::Closed]);
+        assert!(v.redundant_paused);
+        assert_eq!(v.scheduler.requested, "");
+    }
+
+    #[test]
+    fn notify_is_for_live_records_that_drive_no_state() {
+        let m = |ty: &str, live: bool| event(&ev("error", ty, "m", json!({})), live).unwrap().record.unwrap().1.message.unwrap();
+        assert!(m("client.disk_full", true).notify);
+        assert_eq!(m("client.disk_full", true).level, MsgLevel::Error);
+        assert!(!m("client.disk_full", false).notify);
+        for ty in ["session.closed", "path.closed", "multipath.redundant_paused"] { assert!(!m(ty, true).notify, "{ty}"); }
+    }
+
+    #[test]
     fn error_codes_map_to_the_contract() {
         let code = |c: i64| session_error(&json!({"code": c, "message": "m"})).unwrap().code;
         for c in [1005, 1012, 1004] { assert_eq!(code(c), ErrorCode::Unreachable); }

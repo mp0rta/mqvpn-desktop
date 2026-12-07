@@ -130,7 +130,7 @@ pub struct EngineMessage {
     pub epoch_ms: i64,
     pub level: MsgLevel,
     pub text: String,
-    /// false for diagnostics that must not raise a banner (xquic's own).
+    /// false for a record that must not raise a banner: one that already drives state, or old backlog.
     pub notify: bool,
 }
 
