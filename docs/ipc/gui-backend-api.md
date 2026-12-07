@@ -1,4 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev12)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev13)
 
 Status: **draft for review** · Target: M2 (resident service integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
@@ -6,6 +6,19 @@ Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.m
 lists).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`):
+- §3: `AppSettings` gains `redundantPorts`, `reorderEnabled`,
+  `reorderProfile`, `reorderPorts`, `hybridEnabled`, `hybridTcpMode`, `pmtud`
+  and `pathBackup`; `scheduler` adds `'failover'` (the Backup split);
+  `PathSnapshot.backup` reports whether the interface is a backup.
+- §8: config rows for `backup_paths`, `redundant_ports`, `reorder` /
+  `reorder_rules`, `hybrid` and `pmtud`, each sent only while its feature is
+  on; `save_settings` refuses an invalid redundant or reorder port list.
+- The Backup role returns, reversing D8 (rev6): `pathRoles` stays
+  `use` / `off`, and `pathBackup` (absent = cellular) says which interfaces
+  are backups under the Backup split.
+- Grounding: needs mqvpn `main` at commit 4ef2775 for these keys.
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.1 / §7: the watchdog measures the age of the oldest unanswered request
@@ -127,7 +140,7 @@ rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/20
   `main` (post-v0.17.0; includes redundant mode #388 and scheduler
   negotiation). rev5's claim that v0.17.0 negotiates the scheduler was wrong:
   `request_server_scheduler` / `AllowClientScheduler` landed after the tag.
-- **Backup role removed** (D8): `PathRole = 'use' | 'off'`; a stored/incoming
+- **Backup role removed** (D8; reversed in rev13 by `pathBackup` and the `failover` scheduler): `PathRole = 'use' | 'off'`; a stored/incoming
   `backup` loads as `use`. `pathRoles` defaults to `use` for every kind (no
   cellular→backup default). §11 row 5 (backup ∧ active → "Standby") removed
   and rows renumbered; an engine-reported `standby` still renders "Standby".
@@ -213,7 +226,10 @@ service directly; everything crosses this boundary.
 Grounding: written against mqvpn's client management protocol (CMP 1.0,
 mqvpn `docs/client-mgmt-api.md`) served by `mqvpn-desktop.service`, from an
 mqvpn build whose `system.hello` result carries `instance_id` (`main` after
-mqvpn #584 and #585; planned for v0.22.0). Where the
+mqvpn #584 and #585; planned for v0.22.0). The rev13 settings (Backup split,
+reorder, TCP boost, PMTUD, redundant ports) need mqvpn `main` at commit
+4ef2775ecbb7f33189110a5e1762206a99cc9d20, planned v0.22.0; an older service
+ignores their keys silently. Where the
 GUI needs something mqvpn does not provide today, the item is marked
 **[GAP]** with the planned resolution in the companion document.
 
@@ -274,7 +290,7 @@ export type ConnPhase =
   | 'authenticating'  // CMP authenticating
   | 'tunnelSetup';    // CMP tunnel_ready
 
-export type PathRole = 'use' | 'off'; // a stored/incoming 'backup' loads as 'use'
+export type PathRole = 'use' | 'off'; // a stored/incoming 'backup' loads as 'use'; backups are AppSettings.pathBackup
 
 /** CMP path state: adding → 'pending'; active, standby, degraded, closed as named. */
 export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed';
@@ -292,6 +308,8 @@ export interface NetInterface {
 export interface PathSnapshot {
   ifname: string;
   role: PathRole;            // desired role (backend-owned, persisted)
+  backup: boolean;           // a backup under the Backup split: pathBackup[ifname], absent = kind == 'cellular';
+                             // reported whatever the split, the GUI decides what to show
   status: PathStatus | null; // null when not connected (no mqvpn path exists)
   wasActive: boolean;        // reported active since its status appeared this session;
                              // false when status is null. Drives the degraded rule (§10)
@@ -317,10 +335,18 @@ export interface AppSettings {
   autoReconnect: boolean;    // reconnect_interval fixed at 5 s (UI copy says so)
   dnsOn: boolean;
   dns: string;               // "1.1.1.1"
-  scheduler: 'wlb' | 'minrtt'; // a stored 'backup_fec' loads as 'wlb'
+  scheduler: 'wlb' | 'minrtt' | 'failover'; // a stored 'backup_fec' loads as 'wlb'
   redundant: boolean;        // duplicate upload UDP on every path (default false)
+  redundantPorts: string;    // "" = all UDP; else ≤ 16 comma-separated ports 1–65535, under 255 chars (default "")
+  reorderEnabled: boolean;   // default false
+  reorderProfile: 'cellular_bond' | 'fiber_lte'; // default 'cellular_bond'
+  reorderPorts: string;      // default "443"; bad tokens ignored, first 16 distinct ports used
+  hybridEnabled: boolean;    // TCP boost (default false)
+  hybridTcpMode: 'auto' | 'stream' | 'raw'; // default 'auto'
+  pmtud: boolean;            // default false
   ipv6: boolean;             // [GAP-1] → companion §7.3
   pathRoles: Record<string, PathRole>; // ifname → role
+  pathBackup: Record<string, boolean>; // ifname → backup; absent = kind == 'cellular'
   traySpeed: boolean;        // ↓↑ Mbps beside the tray icon (default true)
 }
 
@@ -545,10 +571,14 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn`; `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address literal (`invalid-settings`) |
-| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — mqvpn (v0.18.0+) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = true`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler`, from `status.get` (§9.3). |
-| `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; no RedundantPorts). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`. |
+| `scheduler` | `"wlb"` | `scheduler` (`wlb` / `minrtt` / `failover`) + `request_server_scheduler: true` — mqvpn (v0.18.0+) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = true`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler`, from `status.get` (§9.3). |
+| `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; only the `redundantPorts` when set). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`, Backup = `{failover, false}`. |
 | — (follows `redundant`) | — | `cc: "bbr"` when `redundant`, else `"bbr2"` (mqvpn's default) — mqvpn recommends `bbr` with redundant mode: `bbr2` slows a path after random losses, which can leave it too slow for its full copy. Covers what the client sends; the server keeps its own for downloads. |
-| `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
+| `redundantPorts` | `""` | `redundant_ports: "4200,9000"` (the distinct ports, joined with `,`), present iff `redundant` and the list is non-empty. `save_settings` refuses an invalid list while `redundant` is on: `detail` "redundantPorts: Enter ports as a comma-separated list (1-65535)" |
+| `pathRoles`, `pathBackup` | `use` for every kind; backup = cellular | Backup split (`scheduler: failover`, `redundant: false`): `paths` = the `use` members that are not backups, `backup_paths` = those that are (present iff non-empty). Any other split: `paths` = every `use` member. The engine keeps 8 names, `paths` first (`MQVPN_MAX_PATHS`): under Backup, of P primaries and B backups the backend keeps p = 0 if P = 0, else min(P, max(1, 8 − min(B, 8))) primaries and min(B, 8 − p) backups, the first of each. Spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md` "Split choice and Backup" |
+| `reorderEnabled`, `reorderProfile`, `reorderPorts` | `false`, `cellular_bond`, `"443"` | iff `reorderEnabled`: `reorder: {"enabled": true}` and `reorder_rules: [{"proto":"udp","port":P,"profile":PROFILE}, …]` for the first 16 distinct valid ports. `save_settings` refuses no valid port while on: `detail` "reorderPorts: Enter at least one valid port" |
+| `hybridEnabled`, `hybridTcpMode` | `false`, `auto` | iff `hybridEnabled`: `hybrid: {"enabled": true, "tcp": MODE}` |
+| `pmtud` | `false` | `pmtud: true` iff on |
 | — | — | `mode: "client"`, `tun_name: "mqvpn-desktop"`, `log_level: "info"` (fixed; the TUN name is not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use: the two cannot both run with the same name) |
 | `traySpeed` | `true` | — (the backend's tray reads it; changeable while connected) |
 | `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
@@ -561,9 +591,9 @@ generated `paths` array.
 
 **[GAP-1] `ipv6`** is an upstream config addition; syntax and semantics are
 single-homed in the companion document (§7.3). **[GAP-2] path roles** is
-**dropped (2026-10-18): the GUI no longer offers Backup**; the companion's
-§7.1/§7.2 remain as an upstream proposal that mqvpn-desktop no longer
-needs.
+**dropped (2026-10-18)**; since rev13 Backup is the `failover` scheduler with
+`backup_paths`, which mqvpn provides (spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`), so the companion's
+§7.1/§7.2 remain only as an upstream proposal that mqvpn-desktop does not need.
 
 ## 9. Backend ⇄ mqvpn service (M2 architecture)
 
@@ -820,7 +850,7 @@ Evaluated top-down per path; first match wins:
 | 1 | `interfaces[ifname].up == false` | "Not connected" (dimmed) |
 | 2 | `role == 'off'` | "Off" |
 | 3 | `status ∈ {degraded, closed}` (interface up) | "Lost" |
-| 4 | `on` ∧ `status == 'standby'` | "Standby" *(engine-reported only; the GUI has no Backup role)* |
+| 4 | `on` ∧ `status == 'standby'` | "Standby" *(engine-reported; a backup path stays `standby` also while it carries traffic)* |
 | 5 | `on` ∧ `status == 'active'` | "Active" |
 | 6 | otherwise (`pending`, or session not on) | "Ready" |
 
