@@ -37,6 +37,17 @@ export interface StatsTick {
   lossPct: number | null;
 }
 
+/** §5 / §9.6: the service's cumulative `stats.reorder` counters for the current connection. */
+export interface ReorderStats {
+  epochMs: number;
+  delivered: number;
+  gap: number;
+  gapFilled: number;
+  gapTimeout: number;
+  /** 12 cumulative wait-histogram counts; null from a service without them. */
+  residenceBuckets: number[] | null;
+}
+
 export type ErrorCode =
   | 'invalid-settings'
   | 'service-unavailable'

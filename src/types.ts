@@ -1,4 +1,5 @@
-import type { ConnState, EngineMessage, HybridTcpMode, PathStatus, ReorderProfile, Scheduler, SchedulerStatus } from './api';
+import type { ConnState, EngineMessage, HybridTcpMode, PathStatus, ReorderProfile, ReorderStats, Scheduler, SchedulerStatus } from './api';
+import type { ReorderHist } from './reorder';
 
 export type { ConnState, PathStatus, Scheduler };
 export type Role = 'use' | 'off';
@@ -76,6 +77,8 @@ export interface AppState {
   totUl: number;
   latency: number | null;
   loss: number | null;
+  /** `reorder-stats` of this session: the chart history and the last counters (null = none yet). */
+  reorder: { hist: ReorderHist; last: ReorderStats | null };
   mqvpnVersion: string | null;
   messages: EngineMessage[];
   serverScheduler: SchedulerStatus | null;
