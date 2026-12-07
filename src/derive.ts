@@ -74,8 +74,11 @@ export function rolePatch(want: ShownRole, backup: boolean): { role: Role; backu
 
 // ---- port fields and the save rule (Rust `settings.rs` checks the same two rules) ----
 
+/** JS `trim` minus U+FEFF, i.e. Rust `settings::trim` and mobile Kotlin `trim`: White_Space without U+0085. */
+const trim = (t: string): string => t.replace(/^[^\S\ufeff]+|[^\S\ufeff]+$/g, '');
+
 const port = (t: string): number | null => {
-  const n = /^\+?\d+$/.test(t.trim()) ? Number(t.trim()) : 0;
+  const n = /^\+?\d+$/.test(trim(t)) ? Number(trim(t)) : 0;
   return n >= 1 && n <= 65535 ? n : null;
 };
 
@@ -86,7 +89,7 @@ export function scanReorderPorts(text: string): { valid: number[]; invalid: stri
   for (const tok of text.split(',')) {
     const p = port(tok);
     if (p === null) {
-      if (tok.trim()) invalid.push(tok.trim());
+      if (trim(tok)) invalid.push(trim(tok));
     } else if (!valid.includes(p)) valid.push(p);
   }
   return { valid, invalid };
@@ -94,7 +97,7 @@ export function scanReorderPorts(text: string): { valid: number[]; invalid: stri
 
 /** All-or-nothing, as Rust `parse_redundant_ports`: blank = all UDP; ≤ 16 ports, under 255 chars. */
 export function redundantPortsOk(text: string): boolean {
-  const t = text.trim();
+  const t = trim(text);
   if (!t) return true;
   const tokens = t.split(',');
   return t.length < 255 && tokens.length <= 16 && tokens.every((x) => port(x) !== null);
@@ -136,7 +139,7 @@ export const linkPatch = (l: ParsedLink): Partial<Settings> => ({
 export const withLink = (s: Settings, l: ParsedLink): Settings => ({ ...s, ...linkPatch(l) });
 
 export function reorderCaption(s: Settings): string {
-  const ports = s.reorderPorts.trim();
+  const ports = trim(s.reorderPorts);
   const base = 'Re-order packets that arrive mixed-up across connections';
   return ports ? `${base} (UDP ${ports.includes(',') ? 'ports' : 'port'} ${ports})` : base;
 }

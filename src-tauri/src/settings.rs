@@ -65,14 +65,17 @@ pub fn merge_patch(cur: &AppSettings, patch: Value) -> Result<AppSettings, ApiEr
     Ok(s)
 }
 
-fn port(t: &str) -> Option<u16> { t.trim().parse().ok().filter(|p| *p != 0) }
+/// Kotlin's `trim` on mobile (and JS `trim` in derive.ts minus U+FEFF): Unicode White_Space without U+0085.
+fn trim(t: &str) -> &str { t.trim_matches(|c: char| c.is_whitespace() && c != '\u{85}') }
+
+fn port(t: &str) -> Option<u16> { trim(t).parse().ok().filter(|p| *p != 0) }
 
 /// All-or-nothing, as mobile's `DemoSettings.redundantPortsValid`; None = invalid, blank = all UDP.
 pub fn parse_redundant_ports(text: &str) -> Option<Vec<u16>> {
-    let t = text.trim();
+    let t = trim(text);
     if t.is_empty() { return Some(vec![]); }
     let tokens: Vec<&str> = t.split(',').collect();
-    if t.len() >= 255 || tokens.len() > 16 { return None; }
+    if t.encode_utf16().count() >= 255 || tokens.len() > 16 { return None; }
     let mut out = vec![];
     for tok in tokens {
         let p = port(tok)?;
@@ -140,7 +143,7 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     });
     if !backups.is_empty() { v["backup_paths"] = json!(backups); }
     if s.dns_on { v["dns"] = json!([s.dns]); }
-    let raw = s.redundant_ports.trim();
+    let raw = trim(&s.redundant_ports);
     if s.redundant && !raw.is_empty() {
         // an invalid stored list goes as typed: the engine refuses it instead of duplicating all UDP
         v["redundant_ports"] = json!(parse_redundant_ports(raw)
@@ -262,10 +265,15 @@ mod tests {
         let list = |ps: Vec<String>| ps.join(",");
         let n = |k: u16| list((1..=k).map(|p| p.to_string()).collect());
         let pad = |len: usize| list((0..15).map(|_| "1".to_string()).chain([format!("{:0>w$}", 1, w = len - 30)]).collect());
+        // UTF-16 length under 255, UTF-8 length over it
+        let ideo = format!("1{}{}", "\u{3000}".repeat(200), &n(16)[1..]);
+        assert!(ideo.encode_utf16().count() < 255 && ideo.len() > 255);
         let cases = [
             ("".to_string(), true), (" 4200, 9000,4200 ".into(), true), ("+443".into(), true), ("0443".into(), true),
             ("4200,".into(), false), ("0".into(), false), ("65536".into(), false), ("abc".into(), false), ("4200;9000".into(), false),
             (n(16), true), (n(17), false), (list(vec!["443".to_string(); 16]), true), (pad(254), true), (pad(255), false),
+            ("4200\u{feff}".into(), false), ("\u{feff}".into(), false), ("\u{85}4200".into(), false),
+            ("\u{a0}4200\u{a0}".into(), true), ("\u{1c}4200\u{1f}".into(), false), (ideo.clone(), true),
         ];
         assert_eq!((pad(254).len(), pad(255).len()), (254, 255));
         for (text, ok) in cases { assert_eq!(parse_redundant_ports(&text).is_some(), ok, "{text:?}"); }
@@ -274,6 +282,7 @@ mod tests {
         assert_eq!(scan_reorder_ports("443, 4500,443,abc,70000"), vec![443, 4500]);
         assert_eq!(scan_reorder_ports(&(1..=20).map(|p| p.to_string()).collect::<Vec<_>>().join(",")).len(), 16);
         assert!(scan_reorder_ports("").is_empty());
+        assert_eq!(scan_reorder_ports("4500\u{feff},443"), vec![443]);
     }
     #[test] fn config_backup() {
         let s = AppSettings { scheduler: Scheduler::Failover, ..Default::default() };

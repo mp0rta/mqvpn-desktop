@@ -207,6 +207,7 @@ test('standby is not down', () => {
 });
 test('port fields', () => {
   assert.deepEqual(scanReorderPorts('443, 4500,443,abc,70000'), { valid: [443, 4500], invalid: ['abc', '70000'] });
+  assert.deepEqual(scanReorderPorts('4500\ufeff,443'), { valid: [443], invalid: ['4500\ufeff'] });
   assert.equal(redundantPortsOk(''), true);
   assert.equal(redundantPortsOk('4200,'), false);
   const base = { ...defaults(), reorderPorts: 'abc', redundantPorts: 'x' };
@@ -222,12 +223,17 @@ test('port fields', () => {
 test('redundant ports shared vectors', () => {
   const n = (k: number) => Array.from({ length: k }, (_, i) => String(i + 1)).join(',');
   const pad = (len: number) => [...Array(15).fill('1'), '1'.padStart(len - 30, '0')].join(',');
+  // UTF-16 length under 255, UTF-8 length over it
+  const ideo = '1' + '\u3000'.repeat(200) + n(16).slice(1);
   const cases: [string, boolean][] = [
     ['', true], [' 4200, 9000,4200 ', true], ['+443', true], ['0443', true],
     ['4200,', false], ['0', false], ['65536', false], ['abc', false], ['4200;9000', false],
     [n(16), true], [n(17), false], [Array(16).fill('443').join(','), true], [pad(254), true], [pad(255), false],
+    ['4200\ufeff', false], ['\ufeff', false], ['\u00854200', false], ['\u00a04200\u00a0', true], ['\u001c4200\u001f', false],
+    [ideo, true],
   ];
   assert.deepEqual([pad(254).length, pad(255).length], [254, 255]);
+  assert.deepEqual([ideo.length < 255, new TextEncoder().encode(ideo).length > 255], [true, true]);
   for (const [text, ok] of cases) assert.equal(redundantPortsOk(text), ok, JSON.stringify(text));
 });
 test('a field is held back only by an error in its own group', () => {
