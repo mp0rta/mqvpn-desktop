@@ -75,7 +75,13 @@ export function rolePatch(want: ShownRole, backup: boolean): { role: Role; backu
 // ---- port fields and the save rule (Rust `settings.rs` checks the same two rules) ----
 
 /** JS `trim` minus U+FEFF, i.e. Rust `settings::trim` and mobile Kotlin `trim`: White_Space without U+0085. */
-const trim = (t: string): string => t.replace(/^[^\S\ufeff]+|[^\S\ufeff]+$/g, '');
+const WS = /[^\S\ufeff]/;
+const trim = (t: string): string => {
+  let a = 0, b = t.length;
+  while (a < b && WS.test(t[a])) a++;
+  while (b > a && WS.test(t[b - 1])) b--;
+  return t.slice(a, b);
+};
 
 const port = (t: string): number | null => {
   const n = /^\+?\d+$/.test(trim(t)) ? Number(trim(t)) : 0;
