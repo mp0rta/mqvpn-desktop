@@ -228,6 +228,7 @@ impl Core {
         let (conn, phase) = shown_state(view.state);
         let conn_changed = conn != self.conn;
         let shown_changed = conn_changed || phase != self.phase || view.connected_at_ms != self.connected_at_ms;
+        let was_live = self.live();
         self.conn = conn;
         self.phase = phase;
         self.connected_at_ms = view.connected_at_ms;
@@ -247,7 +248,7 @@ impl Core {
         if view.state == EngineState::Connected {
             was_active.extend(statuses.iter().filter(|(_, s)| **s == PathStatus::Active).map(|(n, _)| n.clone()));
         }
-        if switched || statuses != self.statuses || was_active != self.was_active {
+        if switched || was_live != self.live() || statuses != self.statuses || was_active != self.was_active {
             self.statuses = statuses;
             self.was_active = was_active;
             outs.push(self.path_out());
@@ -448,6 +449,16 @@ mod tests {
         let o = c.apply(&v(1, Connecting), 0);
         assert!(matches!(&o[..], [Out::ConnState(p)] if p.phase == Some(ConnPhase::Contacting) && p.session_seq == 2), "{o:?}");
         assert_eq!(c.connect_accepted(1), vec![]);
+    }
+    #[test] fn path_update_when_only_liveness_changes() {
+        let mut c = core();
+        let p4 = [("enp4s0", PathStatus::Active)];
+        c.apply(&with_paths(&p4, v(1, Connected)), 0);
+        assert!(c.paths().iter().any(|p| p.status.is_some() && p.was_active));
+        let o = c.apply(&with_paths(&p4, v(1, Closed)), 0);
+        let Some(Out::PathUpdate(u)) = o.iter().find(|x| matches!(x, Out::PathUpdate(_))) else { panic!("{o:?}") };
+        assert!(u.paths.iter().all(|p| p.status.is_none() && !p.was_active), "{u:?}");
+        assert_eq!(u.paths, c.paths());
     }
     #[test] fn switch_clears_session_data() {
         let mut c = core();
