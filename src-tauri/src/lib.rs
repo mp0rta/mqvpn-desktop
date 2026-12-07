@@ -22,6 +22,8 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
     tauri::Builder::default()
+        // first, as the plugin asks: a second start only shows the running app's window and exits
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_window(app)))
         .manage(session::Backend::start())
         .setup(|app| {
             let h = app.handle().clone();
