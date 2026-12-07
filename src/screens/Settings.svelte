@@ -81,7 +81,7 @@
       >
     </button>
     <!-- outside the button: stays at full strength while the controls are locked -->
-    {#if selected && applied !== null}
+    {#if selected && applied !== null && !errors.redundantPorts}
       <div style="font-size: 11px; margin: 1px 0 0 26px" style:color={applied ? 'var(--t2)' : 'var(--orange)'}>
         {applied ? '✓ applied by the server' : 'not applied by the server'}
       </div>
