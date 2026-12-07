@@ -20,10 +20,10 @@ Note: if `npm run dev` dies with `ENOSPC` (inotify watcher limit), either raise
 `fs.inotify.max_user_watches` or use a watch-free static serve:
 `NODE_ENV=development npx vite build --mode development --outDir dist-dev && npx vite preview --outDir dist-dev`.
 
-Build the sidecars first with `scripts/build-sidecars.sh`; it needs an mqvpn checkout at the commit in
-`scripts/mqvpn-pin` (default `../mqvpn`, override with `MQVPN_SRC=/path/to/mqvpn`). `npm run dev` is the
-browser mock; `npm run tauri dev` runs the real backend. Connect asks for the admin password every time
-(no polkit policy until packaging).
+The real backend needs a running `mqvpn-desktop.service` (from an mqvpn build whose `system.hello`
+carries `instance_id`) and the user in group `mqvpn`, set up as in mqvpn's
+`website/guide/desktop-service.md`. `MQVPN_CLIENT_ENDPOINT` overrides the management socket path.
+`npm run dev` is the browser mock; `npm run tauri dev` runs the real backend.
 
 ### Dev-only state presets
 
@@ -44,6 +44,6 @@ The "Demo: simulate a Wi‑Fi drop" button on the Paths screen is also dev-build
 
 ## Roadmap
 
-- **M2**: bundle mqvpn CLI as a Tauri sidecar — config generation, elevated spawn (pkexec/UAC), stdout parsing → Tauri events
+- **M2**: drive mqvpn's resident `mqvpn-desktop.service` over its management socket — config generation, service state → Tauri events
 - **M3**: per-path rates from OS interface counters, system tray, auto-reconnect
 - **M4**: privileged daemon (Speedify-style), deb/msi/dmg packaging

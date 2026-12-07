@@ -1,5 +1,10 @@
 # mqvpn Client-Mode Control API — Design Proposal (v1, rev7)
 
+> **Superseded** by mqvpn's `docs/client-mgmt-api.md` (the client management
+> protocol the backend uses, [`gui-backend-api.md`](./gui-backend-api.md) §9).
+> Kept for the open upstream asks it lists: the client `ipv6` knob (§7.3) and
+> leak-free reconnect (§12.3).
+
 Status: **draft — to be proposed upstream** (target repo: `mp0rta/mqvpn`,
 eventually as `docs/control-api-client.md` + implementation)
 Consumer: mqvpn-desktop backend ([`gui-backend-api.md`](./gui-backend-api.md) §9).
