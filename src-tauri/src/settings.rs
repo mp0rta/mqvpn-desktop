@@ -153,6 +153,7 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     }
     if s.hybrid_enabled { v["hybrid"] = json!({"enabled": true, "tcp": s.hybrid_tcp_mode}); }
     if s.pmtud { v["pmtud"] = json!(true); }
+    if !s.server_pin.is_empty() { v["pin"] = json!(s.server_pin); }
     let name = s.tls_server_name.trim();
     if !name.is_empty() { v["tls_server_name"] = json!(name); }
     v
@@ -192,6 +193,11 @@ mod tests {
         assert_eq!(mqvpn_config(&s, &[])["tls_server_name"], json!("vpn.example.com"));
         let s = AppSettings{ tls_server_name:"  ".into(), ..Default::default() };
         assert!(mqvpn_config(&s, &[]).get("tls_server_name").is_none());
+    }
+    #[test] fn pin_only_when_set() {
+        let s = AppSettings{ server_pin:"P".into(), ..Default::default() };
+        assert_eq!(mqvpn_config(&s, &[])["pin"], json!("P"));
+        assert!(mqvpn_config(&AppSettings::default(), &[]).get("pin").is_none());
     }
     #[test] fn dns_omitted_when_off() {
         let s = AppSettings{ dns_on:false, ..Default::default() };
