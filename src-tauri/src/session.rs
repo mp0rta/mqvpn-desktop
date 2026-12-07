@@ -1121,36 +1121,36 @@ mod tests {
             }
         });
 
-        let core = Mutex::new(Core::new(AppSettings::default(), vec![]));
+        // not scoped, and joined only on success: a failed assertion must end the test, not wait on a
+        // worker that is never told to quit (the fake is likewise left behind)
+        let core = std::sync::Arc::new(Mutex::new(Core::new(AppSettings::default(), vec![])));
         let (tx, rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel::<Vec<Out>>();
-        thread::scope(|sc| {
-            let worker = {
-                let (tx, path, core) = (tx.clone(), path.clone(), &core);
-                sc.spawn(move || run(rx, tx, core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap()))
-            };
-            let mut outs = vec![];
-            // waits on emits, at most `limit`, until `done` holds
-            let mut wait = |limit: Duration, done: &dyn Fn(&[Out], &Core) -> bool| {
-                let end = Instant::now() + limit;
-                loop {
-                    if done(&outs, &core.lock().unwrap()) { return; }
-                    let left = end.saturating_duration_since(Instant::now());
-                    outs.extend(out_rx.recv_timeout(left).expect("condition not met in time"));
-                }
-            };
-            wait(Duration::from_secs(2), &|outs, c| {
-                outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
-                    && c.conn == ConnState::Off && c.linked()
-            });
-            let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-            peer.shutdown(std::net::Shutdown::Both).unwrap();
-            wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Error);
-            let (qtx, qrx) = mpsc::channel();
-            tx.send(Msg::Quit(qtx)).unwrap();
-            qrx.recv_timeout(Duration::from_secs(1)).expect("quit not answered");
-            worker.join().unwrap();
+        let worker = {
+            let (tx, path, core) = (tx.clone(), path.clone(), core.clone());
+            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap()))
+        };
+        let mut outs = vec![];
+        // waits on emits, at most `limit`, until `done` holds
+        let mut wait = |limit: Duration, done: &dyn Fn(&[Out], &Core) -> bool| {
+            let end = Instant::now() + limit;
+            loop {
+                if done(&outs, &core.lock().unwrap()) { return; }
+                let left = end.saturating_duration_since(Instant::now());
+                outs.extend(out_rx.recv_timeout(left).expect("condition not met in time"));
+            }
+        };
+        wait(Duration::from_secs(2), &|outs, c| {
+            outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
+                && c.conn == ConnState::Off && c.linked()
         });
+        let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Error);
+        let (qtx, qrx) = mpsc::channel();
+        tx.send(Msg::Quit(qtx)).unwrap();
+        qrx.recv_timeout(Duration::from_secs(1)).expect("quit not answered");
+        worker.join().unwrap();
         fake.join().unwrap();
         let _ = std::fs::remove_file(&path);
     }
