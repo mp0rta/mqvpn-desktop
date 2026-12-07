@@ -1,8 +1,10 @@
 import { isTauri } from '@tauri-apps/api/core';
-import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, SchedulerStatus, Snapshot } from './api';
+import { readText } from '@tauri-apps/plugin-clipboard-manager';
+import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, ParsedLink, SchedulerStatus, Snapshot } from './api';
 import { cmd, start, toPaths, type BackendEvent } from './backend';
 import {
-  backupMode, connEffects, dirtyPatch, engineBanner, failoverBanner, fieldErrors, gatePatch, redundantBanner, rolePatch, schedulerBanner,
+  backupMode, connEffects, dirtyPatch, engineBanner, failoverBanner, fieldErrors, gatePatch, linkPatch, redundantBanner, rolePatch, schedulerBanner,
+  settingsLocked, withLink,
 } from './derive';
 import { pushReorder } from './reorder';
 import type { AppState, Banner, Path, Screen, Settings, ShownRole } from './types';
@@ -38,6 +40,7 @@ const DEFAULT_SETTINGS: Settings = {
   hybridEnabled: false,
   hybridTcpMode: 'auto',
   pmtud: false,
+  serverPin: '',
 };
 
 // Real mode shows blanks until get_settings answers; the mock's demo values never leak in.
@@ -132,6 +135,7 @@ function initialState(p: Required<Persisted>): AppState {
     ],
     settings: p.settings,
     keyShown: false,
+    linkPrompt: null,
     advOpen: false,
     msgsOpen: false,
   });
@@ -323,6 +327,62 @@ export async function flushSettings(): Promise<boolean> {
   if (!REAL) return true; // mock mode has no backend to save to
   await sync();
   return !Object.keys(dirtyPatch(app.settings, saved)).length;
+}
+
+// ---- connection link (mobile `SettingsViewModel` offerLink / confirmLink / dismissLink) ----
+
+// The parsed link carries the access key, so it stays here and never enters `app`.
+let pendingLink: ParsedLink | null = null;
+
+export async function offerLink(text: string) {
+  if (app.linkPrompt) return;
+  try {
+    const l = await cmd.parseLink(text);
+    if (app.linkPrompt) return; // another paste answered first
+    pendingLink = l;
+    app.linkPrompt = { kind: 'confirm', server: l.serverAddr, pinned: l.serverPin !== '', busy: false, error: null };
+  } catch (e) {
+    if (app.linkPrompt) return;
+    const message = e === 'unusableKey' ? "This link's access key can't be used in the app" : 'This is not a valid mqvpn link';
+    app.linkPrompt = { kind: 'rejected', message };
+  }
+}
+
+/** Reads the clipboard only when asked; an unreadable or empty clipboard is an invalid link. */
+export async function pasteLink() {
+  if (app.linkPrompt) return;
+  // through the plugin: WebKitGTK refuses navigator.clipboard.readText() with NotAllowedError
+  offerLink(await readText().catch(() => ''));
+}
+
+export async function confirmLink() {
+  const shown = app.linkPrompt;
+  const l = pendingLink;
+  if (!l || shown?.kind !== 'confirm' || shown.busy) return;
+  const fail = (error: string) => (app.linkPrompt = { ...shown, busy: false, error });
+  if (settingsLocked(app.conn)) return fail('Disconnect first');
+  // checked on the result without applying it: the form changes only once the backend has the link
+  const first = Object.values(fieldErrors(withLink(app.settings, l)))[0];
+  if (first) return fail(`Fix this in Settings first: ${first}`);
+  app.linkPrompt = { ...shown, busy: true, error: null };
+  const patch = linkPatch(l);
+  try {
+    if (!(await flushSettings())) throw new Error();
+    if (REAL) await cmd.saveSettings(patch);
+  } catch {
+    return fail("Couldn't save the server. Try again."); // fixed text: a save error may quote anything
+  }
+  app.settings = { ...app.settings, ...patch };
+  saved = { ...saved, ...patch };
+  app.keyShown = false;
+  pendingLink = null;
+  app.linkPrompt = null;
+}
+
+export function dismissLink() {
+  if (app.linkPrompt?.kind === 'confirm' && app.linkPrompt.busy) return;
+  pendingLink = null;
+  app.linkPrompt = null;
 }
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);

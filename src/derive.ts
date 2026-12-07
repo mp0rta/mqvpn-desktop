@@ -1,4 +1,4 @@
-import type { ConnStateEvent, EngineMessage, SchedulerStatus } from './api';
+import type { ConnStateEvent, EngineMessage, ParsedLink, SchedulerStatus } from './api';
 import type { AppState, Banner, ConnState, Path, PathKind, Role, Settings, ShownRole } from './types';
 
 // Presentation logic lifted from the mock's renderVals().
@@ -127,6 +127,13 @@ export function gatePatch(
 export function dirtyPatch(form: Settings, saved: Settings): Partial<Settings> {
   return Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== saved[k as keyof Settings]));
 }
+
+/** The server part a link replaces (mobile `DemoSettings.withLink`). */
+export const linkPatch = (l: ParsedLink): Partial<Settings> => ({
+  serverAddr: l.serverAddr, authKey: l.authKey, serverPin: l.serverPin, insecure: false, tlsServerName: '',
+});
+
+export const withLink = (s: Settings, l: ParsedLink): Settings => ({ ...s, ...linkPatch(l) });
 
 export function reorderCaption(s: Settings): string {
   const ports = s.reorderPorts.trim();

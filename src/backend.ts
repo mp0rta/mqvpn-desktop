@@ -8,6 +8,7 @@ import type {
   EngineMessage,
   IfKind,
   NetInterface,
+  ParsedLink,
   PathRole,
   PathSnapshot,
   PathUpdateEvent,
@@ -77,6 +78,8 @@ export const cmd = {
   disconnect: () => invoke<void>('disconnect'),
   // backup undefined is dropped on the wire: the stored flag stays (§4)
   setPathRole: (ifname: string, role: PathRole, backup?: boolean) => sequenced(() => invoke<void>('set_path_role', { ifname, role, backup })),
+  // rejects with a bare LinkReject string (§4)
+  parseLink: (text: string) => invoke<ParsedLink>('parse_link', { text }),
   saveSettings: (patch: Partial<AppSettings>) => sequenced(() => invoke<AppSettings>('save_settings', { patch })),
 };
 
