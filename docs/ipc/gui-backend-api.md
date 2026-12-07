@@ -20,6 +20,8 @@ rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.3 / §9.6: a path without an interface name counts for `latencyMs`.
 - §9.4: notes that CMP 1.0 has no record type with `notify: true`.
 - §7: the error banner shows `detail` as its tooltip.
+- §5: a `sessionSeq` change also drops the banner on show, so an error of
+  the last session does not stay over one started from the tray.
 
 rev10 → rev11 (resident service replaces the sidecar, 2026-12-07; spec `docs/superpowers/specs/2026-12-07-service-cmp-design.md`):
 - §9 rewritten: one worker thread owns the link to `mqvpn-desktop.service`
@@ -420,7 +422,8 @@ Invariants:
   else: not when a session closes, not when the link is lost. When it
   changes, the backend has already emptied the message list and reset the
   reconnect `attempt`, `wasActive` and the rate history, and the frontend
-  empties its message list and chart history. Messages otherwise survive the
+  empties its message list and chart history and drops the banner on show
+  (the last session's). Messages otherwise survive the
   session's end and a loss of the link, so a failure can still be read.
   Pressing Connect therefore clears the screen as soon as the service accepts
   the start, even while it is still resolving the server name.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  engineBanner, failoverBanner, fmtClock, pathStatus, RATE_CHART_H, rateChart, redundantBanner, schedulerApplied, schedulerBanner,
+  connEffects, engineBanner, failoverBanner, fmtClock, pathStatus, RATE_CHART_H, rateChart, redundantBanner, schedulerApplied, schedulerBanner,
   schedulerLabel, settingsLocked, titleDotColor,
 } from './derive.ts';
 import type { EngineMessage, SchedulerStatus } from './api.ts';
@@ -155,4 +155,25 @@ test('generic priority: nothing generic replaces a hard banner; an error replace
 });
 test('clock is local HH:MM:SS, zero padded', () => {
   assert.equal(fmtClock(new Date(2026, 9, 19, 3, 5, 9).getTime()), '03:05:09');
+});
+
+test('conn-state: a new session clears charts, messages, scheduler and the last banner', () => {
+  const e = { conn: 'connecting' as const, phase: null, connectedAtMs: null, sessionSeq: 2 };
+  assert.deepEqual(connEffects('off', 1, e), { newSession: true, clearBanner: true, clearScheduler: true });
+  // the same session going off -> connecting keeps what is shown (e.g. a refused start's error)
+  assert.deepEqual(connEffects('off', 2, e), { newSession: false, clearBanner: false, clearScheduler: false });
+});
+test('conn-state: a snapshot (its own sessionSeq) is not a new session, so its messages stay', () => {
+  const e = { conn: 'on' as const, phase: null, connectedAtMs: 5, sessionSeq: 7 };
+  assert.equal(connEffects('off', e.sessionSeq, e).newSession, false);
+  assert.equal(connEffects('off', undefined, e).newSession, true);
+});
+test('conn-state: leaving reconnecting, on or error drops the banner; staying or leaving off does not', () => {
+  const ev = (conn: 'off' | 'connecting' | 'on' | 'reconnecting' | 'error') => ({ conn, phase: null, connectedAtMs: null, sessionSeq: 1 });
+  assert.equal(connEffects('reconnecting', 1, ev('on')).clearBanner, true);
+  assert.equal(connEffects('on', 1, ev('reconnecting')).clearBanner, true);
+  assert.equal(connEffects('error', 1, ev('off')).clearBanner, true);
+  assert.equal(connEffects('on', 1, ev('on')).clearBanner, false);
+  assert.equal(connEffects('connecting', 1, ev('off')).clearBanner, false);
+  assert.deepEqual(['off', 'error', 'on'].map((c) => connEffects('on', 1, ev(c as 'off')).clearScheduler), [true, true, false]);
 });

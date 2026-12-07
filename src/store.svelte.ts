@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, SchedulerStatus, Snapshot } from './api';
 import { cmd, start, toPaths, type BackendEvent } from './backend';
-import { engineBanner, failoverBanner, redundantBanner, schedulerBanner } from './derive';
+import { connEffects, engineBanner, failoverBanner, redundantBanner, schedulerBanner } from './derive';
 import type { AppState, Banner, Path, Role, Screen, Settings } from './types';
 
 // Inside Tauri the backend events drive the state; in a plain browser the mock
@@ -304,7 +304,7 @@ let connectedAtMs: number | null = null;
 let sessionSeq: number | undefined;
 
 function applyConn(e: ConnStateEvent) {
-  const prev = app.conn;
+  const fx = connEffects(app.conn, sessionSeq, e);
   app.conn = e.conn;
   connectedAtMs = e.connectedAtMs;
   if (e.phase !== phase) {
@@ -314,11 +314,9 @@ function applyConn(e: ConnStateEvent) {
     if (e.phase === 'authenticating') timers.push(setTimeout(() => (app.connStep = 'Authenticating…'), 650));
     phase = e.phase;
   }
-  // a new session (sessionSeq changed) starts with empty charts and message list
-  if (e.sessionSeq !== sessionSeq) {
+  if (fx.newSession) {
     sessionSeq = e.sessionSeq;
     app.messages = [];
-    app.serverScheduler = null;
     app.dl = [];
     app.ul = [];
     app.perPath = [];
@@ -327,10 +325,8 @@ function applyConn(e: ConnStateEvent) {
     app.elapsed = 0;
     app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
   }
-  // leaving reconnecting drops the countdown; leaving on drops stale failover copy; error ends by itself
-  if ((prev === 'reconnecting' || prev === 'on' || prev === 'error') && e.conn !== prev) setBanner(null);
-  // the scheduler report ends with the session
-  if (e.conn === 'off' || e.conn === 'error') app.serverScheduler = null;
+  if (fx.clearBanner) setBanner(null);
+  if (fx.clearScheduler) app.serverScheduler = null;
   if (e.error) errorBanner(e.error);
 }
 

@@ -1,4 +1,4 @@
-import type { EngineMessage, SchedulerStatus } from './api';
+import type { ConnStateEvent, EngineMessage, SchedulerStatus } from './api';
 import type { AppState, Banner, ConnState, Path, PathKind } from './types';
 
 // Presentation logic lifted from the mock's renderVals().
@@ -239,4 +239,18 @@ export function fmtRate(v: number): string {
 
 export function fmtMbps(v: number): string {
   return v >= 100 ? v.toFixed(0) : v.toFixed(1);
+}
+
+/** What a `conn-state` resets in the view (§5). `seq` is the session shown before it; a snapshot passes its own. */
+export function connEffects(prev: ConnState, seq: number | undefined, e: ConnStateEvent) {
+  // a new session starts with empty charts and message list, and without the last session's
+  // banner: a start from the tray or another program does not pass toggleConn
+  const newSession = e.sessionSeq !== seq;
+  return {
+    newSession,
+    // leaving reconnecting drops the countdown; leaving on drops stale failover copy; error ends by itself
+    clearBanner: newSession || ((prev === 'reconnecting' || prev === 'on' || prev === 'error') && e.conn !== prev),
+    // the scheduler report ends with the session
+    clearScheduler: newSession || e.conn === 'off' || e.conn === 'error',
+  };
 }
