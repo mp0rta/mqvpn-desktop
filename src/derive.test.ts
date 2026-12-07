@@ -263,3 +263,12 @@ test('a link replaces the server part and nothing else', () => {
     ...defaults(), serverAddr: 'vpn.example.com:443', authKey: 'k', serverPin: 'p', insecure: false, tlsServerName: '', killSwitch: false,
   });
 });
+test('port-list trimming stays linear on a long whitespace run', () => {
+  const t0 = performance.now();
+  const r = scanReorderPorts('443,1' + ' '.repeat(50000) + 'x');
+  const ok = redundantPortsOk('1' + ' '.repeat(50000) + 'x');
+  const ms = performance.now() - t0;
+  assert.deepEqual(r, { valid: [443], invalid: ['1' + ' '.repeat(50000) + 'x'] });
+  assert.equal(ok, false);
+  assert.ok(ms < 200, `took ${ms} ms`);
+});
