@@ -19,6 +19,7 @@
   <button
     class="connect-btn"
     onclick={toggleConn}
+    aria-disabled={blocked || undefined}
     style:opacity={blocked ? 0.5 : undefined}
     style:background={isOn ? 'var(--green)' : 'var(--accent)'}
     style:box-shadow="0 10px 30px {isOn ? 'rgba(52,199,89,0.35)' : 'rgba(0,113,227,0.3)'}"
