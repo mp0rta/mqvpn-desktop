@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+# Agreed with mqvpn: the app's package turns the service off when it is removed.
+# An upgrade ("upgrade" in $1) leaves it, and the tunnel, running.
+if [ "$1" = remove ]; then
+    systemctl disable --now mqvpn-desktop.service 2>/dev/null || true
+fi
