@@ -14,6 +14,7 @@ pub enum Out {
     ServerScheduler(SchedulerStatus),
     Redundant(RedundantPayload),
     BackendInfo(BackendInfo),
+    Reorder(ReorderStats),
 }
 
 impl Out {
@@ -28,6 +29,7 @@ impl Out {
             Out::ServerScheduler(_) => "server-scheduler",
             Out::Redundant(_) => "redundant",
             Out::BackendInfo(_) => "backend-info",
+            Out::Reorder(_) => "reorder-stats",
         }
     }
 }

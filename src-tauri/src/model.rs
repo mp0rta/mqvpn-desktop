@@ -83,6 +83,19 @@ pub struct StatsTick {
     pub loss_pct: Option<f64>,
 }
 
+/// `stats.reorder` counters, cumulative for the service's current connection.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderStats {
+    pub epoch_ms: i64,
+    pub delivered: u64,
+    pub gap: u64,
+    pub gap_filled: u64,
+    pub gap_timeout: u64,
+    /// None from a service without the member.
+    pub residence_buckets: Option<Vec<u64>>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {

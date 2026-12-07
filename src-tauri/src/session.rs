@@ -90,6 +90,7 @@ pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
             Out::ServerScheduler(p) => app.emit(name, p),
             Out::Redundant(p) => app.emit(name, p),
             Out::BackendInfo(p) => app.emit(name, p),
+            Out::Reorder(p) => app.emit(name, p),
         };
     }
 }
@@ -270,7 +271,7 @@ pub enum Ev { Msg(Msg), Tick, Opened, OpenFailed(ApiError) }
 #[derive(Default)]
 pub struct Step { pub write: Vec<String>, pub outs: Vec<Out>, pub open: bool, pub abort: bool }
 
-enum Kind { Hello, EventsList, Subscribe, Status { sample: bool, quit: bool }, Connect, Disconnect, QuitDisconnect }
+enum Kind { Hello, EventsList, Subscribe, Status { sample: bool, quit: bool }, Connect, Disconnect, QuitDisconnect, Reorder }
 
 #[derive(Clone, Copy)]
 enum Attach { Detached { at: u64 }, HelloSent, Ready }
@@ -287,6 +288,10 @@ struct PerAttach {
     buffer: BTreeMap<u64, Event>,
     /// The listing started at cursor 0: its backlog before the subscription is old, not missed.
     old_backlog: bool,
+    /// The last status showed `on` with `reorder_enabled`: `stats.reorder` rides along with the polls.
+    reorder: bool,
+    /// The service answered `stats.reorder` with method not found: it is older than the method.
+    no_reorder: bool,
 }
 
 pub struct Worker {
@@ -303,13 +308,14 @@ pub struct Worker {
     next_id: u64,
     next_poll: u64,
     next_sample: u64,
+    next_reorder: u64,
 }
 
 impl Worker {
     pub fn new() -> Self {
         Self {
             attach: Attach::Detached { at: 0 }, attach_no: 0, a: PerAttach::default(), cursor: 0, cursor_instance: None,
-            backoff: 500, visible: true, quitting: false, quit_tx: None, next_id: 0, next_poll: 0, next_sample: 0,
+            backoff: 500, visible: true, quitting: false, quit_tx: None, next_id: 0, next_poll: 0, next_sample: 0, next_reorder: 0,
         }
     }
 
@@ -439,6 +445,7 @@ impl Worker {
                     if sample { s.outs.extend(core.stats_tick(v, now)); }
                 }
                 self.next_poll = mono + self.idle_ms(core);
+                self.a.reorder = core.conn == ConnState::On && core.settings.reorder_enabled;
                 if quit && view.is_some_and(|v| v.state == EngineState::Closed) { self.answer_quit(); }
                 if self.a.dirty { self.poll(mono, s); }
             }
@@ -456,6 +463,9 @@ impl Worker {
             (Kind::Disconnect, _) => self.poll(mono, s),
             // known limit: an error reply is not retried; `shutdown` gives up after 4 s
             (Kind::QuitDisconnect, _) => self.status(true, mono, s),
+            (Kind::Reorder, Ok(r)) => s.outs.push(Out::Reorder(engine::reorder_stats(&r, now))),
+            // no error shown; any code but -32601 (1000 `unavailable` between sessions) leaves the next one due
+            (Kind::Reorder, Err(e)) => self.a.no_reorder |= e.code == -32601,
         }
     }
 
@@ -549,6 +559,12 @@ impl Worker {
         let sample = mono >= self.next_sample;
         if sample { self.next_sample = mono + 500; }
         self.write(Kind::Status { sample, quit }, "status.get", None, mono, s);
+        // 1 Hz like mobile (`MqvpnViewModel.kt` TICK_MS): the charts draw one bar per second
+        if !quit && self.a.reorder && !self.a.no_reorder && mono >= self.next_reorder
+            && !self.a.pending.values().any(|(k, _)| matches!(k, Kind::Reorder)) {
+            self.next_reorder = mono + 1_000;
+            self.write(Kind::Reorder, "stats.reorder", None, mono, s);
+        }
     }
 
     fn write(&mut self, kind: Kind, method: &str, params: Option<Value>, mono: u64, s: &mut Step) {
@@ -1217,5 +1233,92 @@ mod tests {
         worker.join().unwrap();
         fake.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Live, `reorder_enabled`, and session 1 connected at mono 500.
+    fn reorder_rig() -> Rig {
+        let mut r = Rig::new();
+        r.core.settings.reorder_enabled = true;
+        r.live();
+        r.connected();
+        r
+    }
+
+    /// One poll at the next deadline, its `status.get` answered with `st`; the id of a `stats.reorder` written with it.
+    fn poll_once(r: &mut Rig, st: Value) -> Option<u64> {
+        let mut reorder = None;
+        for (id, m, _) in sent(&r.follow()) {
+            match m.as_str() {
+                "status.get" => { r.reply(id, st.clone()); }
+                "stats.reorder" => reorder = Some(id),
+                _ => panic!("{m}"),
+            }
+        }
+        reorder
+    }
+
+    #[test]
+    fn reorder_is_polled_once_a_second() {
+        let mut r = reorder_rig();
+        let mut at = vec![];
+        while r.mono < 3_000 {
+            if let Some(id) = poll_once(&mut r, status(1, "connected")) {
+                at.push(r.mono);
+                r.reply(id, json!({}));
+            }
+        }
+        assert_eq!(at, [1_000, 2_000, 3_000]);
+    }
+
+    #[test]
+    fn reorder_reply_is_emitted() {
+        let mut r = reorder_rig();
+        let id = poll_once(&mut r, status(1, "connected")).unwrap();
+        let s = r.reply(id, json!({"delivered": 5, "gap": 3, "gap_filled": 2, "gap_timeout": 1}));
+        assert!(s.write.is_empty());
+        assert_eq!(s.outs, vec![Out::Reorder(ReorderStats {
+            epoch_ms: 1_800_000_000_000 + r.mono as i64, delivered: 5, gap: 3, gap_filled: 2, gap_timeout: 1, residence_buckets: None,
+        })]);
+    }
+
+    #[test]
+    fn one_reorder_request_in_flight() {
+        let mut r = reorder_rig();
+        let id = poll_once(&mut r, status(1, "connected")).unwrap();
+        assert_eq!(poll_once(&mut r, status(1, "connected")), None);
+        assert_eq!(poll_once(&mut r, status(1, "connected")), None); // due at 2000, but one is unanswered
+        assert_eq!(r.reply(id, json!({})).outs.len(), 1);
+        assert!(poll_once(&mut r, status(1, "connected")).is_some());
+    }
+
+    #[test]
+    fn reorder_unknown_to_the_service_stops_until_the_next_attach() {
+        let mut r = reorder_rig();
+        let id = poll_once(&mut r, status(1, "connected")).unwrap();
+        assert!(empty(&r.fail(id, -32601, "Method not found")));
+        while r.mono < 5_000 { assert_eq!(poll_once(&mut r, status(1, "connected")), None); }
+        r.gone("eof");
+        r.live();
+        r.connected();
+        assert!(poll_once(&mut r, status(1, "connected")).is_some());
+    }
+
+    #[test]
+    fn reorder_unavailable_is_asked_again_next_session() {
+        let mut r = reorder_rig();
+        let id = poll_once(&mut r, status(1, "connected")).unwrap();
+        assert!(empty(&r.fail(id, 1000, "no session")));
+        while r.mono < 4_000 { assert_eq!(poll_once(&mut r, status(1, "closed")), None); }
+        assert_eq!(poll_once(&mut r, status(2, "connected")), None);
+        assert_eq!(r.core.conn, ConnState::On);
+        assert!(poll_once(&mut r, status(2, "connected")).is_some());
+    }
+
+    #[test]
+    fn reorder_off_is_never_polled() {
+        let mut r = Rig::new();
+        r.live();
+        r.connected();
+        while r.mono < 5_000 { assert_eq!(poll_once(&mut r, status(1, "connected")), None); }
     }
 }
