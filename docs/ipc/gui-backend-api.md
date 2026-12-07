@@ -36,6 +36,11 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
   mqvpn's `residence_buckets` member (`feat/mgmt-reorder-buckets`), else `null`.
 - §10: rows for the Statistics "Reorder recovery" and "Buffer wait" charts
   and the four reorder rows.
+- §3 / §4 / §8: connection links. `AppSettings.serverPin` (the server-key pin,
+  sent as `pin` when non-empty); `parse_link` parses a pasted `mqvpn://` link
+  exactly as mqvpn's `mqvpn_link_parse` does and returns `ParsedLink` or
+  `"invalid"` / `"unusableKey"`. No desktop check of `pin` with
+  `insecure: true`: the engine refuses that session (`CONFIG_INVALID`).
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.1 / §7: the watchdog measures the age of the oldest unanswered request
@@ -343,11 +348,22 @@ export interface StatsTick {
   lossPct: number | null;    // datagram loss over the last 5 s; null when nothing was sent (§9.6)
 }
 
+/** parse_link's result; goes only to the settings form (it carries the key). */
+export interface ParsedLink {
+  serverAddr: string;        // "host:port", an IPv6 host in brackets; port 443 when the link has none
+  authKey: string;           // percent-decoded
+  serverPin: string;         // "" when the link has no pin
+}
+
+/** parse_link's error: not a valid link, or a key that is not valid UTF-8 or has whitespace at either end. */
+export type LinkReject = 'invalid' | 'unusableKey';
+
 export interface AppSettings {
   serverAddr: string;        // "203.0.113.10:443"
   tlsServerName: string;     // "" = verify against serverAddr's host
   authKey?: string;          // ONLY present in get_settings responses (§4)
   insecure: boolean;
+  serverPin: string;         // server-key pin from a connection link (43-char base64url); "" = none (default)
   killSwitch: boolean;
   autoReconnect: boolean;    // reconnect_interval fixed at 5 s (UI copy says so)
   dnsOn: boolean;
@@ -426,6 +442,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
 | `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
+| `parse_link` | `{ text }` | `ParsedLink` | Trims `text`, then parses it as mqvpn's `mqvpn_link_parse` does (`mqvpn://HOST[:PORT]?key=…[&pin=…]`, only `key` and `pin`, anything malformed or ambiguous refused). Fails with `LinkReject` (a bare string, not an `ApiError`). Reads no state, saves nothing, logs nothing; the result goes only to the settings form, never into an event, error or log line. Applying it is a `save_settings`. |
 | `save_settings` | `{ patch: Partial<AppSettings> }` | `AppSettings` | Merge-write to the settings store (§8). Returns effective settings (`authKey` absent). Fields apply at next connect (§8); a live session is never disturbed. |
 
 `set_path_role` behavior: the role is persisted and reflected in
@@ -586,6 +603,7 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `tlsServerName` | `""` | `tls_server_name`, trimmed, present iff non-empty — the name the certificate is checked against (and SNI); empty means `serverAddr`'s host |
 | `authKey` | — (setup) | `auth_key` |
 | `insecure` | `false`* | `insecure` |
+| `serverPin` | `""` | `pin`, present iff non-empty. No check against `insecure: true`: the engine refuses both together (`CONFIG_INVALID`) |
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn`; `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address literal (`invalid-settings`) |

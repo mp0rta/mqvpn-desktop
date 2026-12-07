@@ -3,7 +3,7 @@ use crate::core::{Core, EngineState, Out};
 use crate::engine::{self, Event};
 use crate::model::*;
 use crate::service::{self, Transport};
-use crate::{netif, settings};
+use crate::{link, netif, settings};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -247,6 +247,13 @@ pub fn save_settings(app: AppHandle, b: State<'_, Backend>, patch: serde_json::V
     persist(&app, &b, &next)?;
     core.settings = next;
     Ok(AppSettings { auth_key: None, ..core.settings.clone() })
+}
+
+/// Reads no state and logs nothing: the key goes only to the settings form, which already holds it.
+#[tauri::command]
+pub fn parse_link(text: String) -> Result<link::ParsedLink, link::LinkError> {
+    let l = link::parse(&text)?;
+    Ok(link::ParsedLink { server_addr: link::server_addr(&l), auth_key: l.auth_key, server_pin: l.pin })
 }
 
 // ---- The worker: the whole management link as a pure step function (spec D2, D3, D6). ----

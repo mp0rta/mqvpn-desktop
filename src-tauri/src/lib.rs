@@ -2,6 +2,7 @@
 // and bridges it to the frontend via the commands (§4) and events (§5) in `session`.
 mod cmp;
 mod engine;
+mod link;
 mod core;
 mod counters;
 mod model;
@@ -53,6 +54,7 @@ pub fn run() {
             session::set_path_role,
             session::get_settings,
             session::save_settings,
+            session::parse_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

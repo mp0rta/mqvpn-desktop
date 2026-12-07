@@ -104,6 +104,8 @@ pub struct AppSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
     pub insecure: bool,
+    /// server-key pin from a connection link; empty: none
+    pub server_pin: String,
     pub kill_switch: bool,
     pub auto_reconnect: bool,
     pub dns_on: bool,
@@ -131,6 +133,7 @@ impl Default for AppSettings {
             tls_server_name: String::new(),
             auth_key: None,
             insecure: false,
+            server_pin: String::new(),
             kill_switch: true,
             auto_reconnect: true,
             dns_on: true,
