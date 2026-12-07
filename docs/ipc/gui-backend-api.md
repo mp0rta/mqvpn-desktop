@@ -446,8 +446,8 @@ interface returns, mqvpn drops the path, or the session ends.
 | `save_settings` | `{ patch: Partial<AppSettings> }` | `AppSettings` | Merge-write to the settings store (§8). Returns effective settings (`authKey` absent). Fields apply at next connect (§8); a live session is never disturbed. |
 
 `set_path_role` behavior: the role is persisted and reflected in
-`path-update`; **membership** (`off` ⇄ `use`) applies at next connect; the
-engine's traffic placement is unchanged until then. The UI renders the
+`path-update`; **membership** (`off` ⇄ `use`) and a change of the backup
+flag apply at next connect; the engine's traffic placement is unchanged until then. The UI renders the
 desired role (see §11 approximation note). CMP 1.0 has no method to change a
 path's role live; companion §5.6 remains the proposal for one.
 
@@ -475,8 +475,9 @@ Rules:
 
 Invariants:
 
-- `stats-tick` fires **only** in `on`. A frontend receiving one in another
-  state ignores it (races at disconnect are possible).
+- `stats-tick` and `reorder-stats` fire **only** in `on`. A frontend
+  receiving a `stats-tick` in another state ignores it (races at disconnect
+  are possible).
 - After `conn-state{ conn:'off' }`, path `status` fields become `null` in the
   next `path-update`; desired `role`s persist.
 - **Session scope is `sessionSeq`.** It is a counter local to this app run,
@@ -589,7 +590,7 @@ One persisted store, backend-owned:
 - Linux: `$XDG_CONFIG_HOME/mqvpn-desktop/settings.json` (user-readable only)
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
-It holds `AppSettings` (including `authKey` and `pathRoles`). GUI-only state
+It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). GUI-only state
 (theme, setupDone) stays in the frontend's `localStorage`: no §4 command
 carries it. The mqvpn client config is a **JSON object generated at
 `connect` time** from `AppSettings` and sent as the `config` member of

@@ -37,3 +37,20 @@ test('chart geometry and labels', () => {
   assert.deepEqual(waitBars([{ ...s[0], p50: null, p99: Infinity }], 30000, 300, 80).legend, ['-', '>512 ms']);
   assert.deepEqual(reorderBars([], 0, 300, 80), { yMax: '1/s', bars: [], legend: ['-', '-'] });
 });
+test('an event not newer than the last leaves the history unchanged', () => {
+  const h = pushReorder(pushReorder({ prev: null, samples: [] }, st(1000, 10, 2)), st(2000, 15, 2));
+  assert.equal(pushReorder(h, st(2000, 20, 2)), h);
+  assert.equal(pushReorder(h, st(1500, 20, 2)), h);
+});
+test('a bucket going down alone is a reset: new baseline, no sample', () => {
+  let h = pushReorder({ prev: null, samples: [] }, st(1000, 10, 2, B({ 2: 5 })));
+  h = pushReorder(h, st(2000, 15, 2, B({ 2: 6 })));
+  const next = st(3000, 20, 3, B({ 2: 1 }));
+  h = pushReorder(h, next);
+  assert.equal(h.samples.length, 1);
+  assert.equal(h.prev, next);
+});
+test('buckets appearing after an event without them give no wait percentiles', () => {
+  const h = pushReorder(pushReorder({ prev: null, samples: [] }, st(1000, 10, 2)), st(2000, 15, 2, B({ 2: 4 })));
+  assert.deepEqual(h.samples.map((s) => [s.recovered, s.p50, s.p99]), [[5, null, null]]);
+});

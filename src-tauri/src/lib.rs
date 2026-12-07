@@ -2,9 +2,9 @@
 // and bridges it to the frontend via the commands (§4) and events (§5) in `session`.
 mod cmp;
 mod engine;
-mod link;
 mod core;
 mod counters;
+mod link;
 mod model;
 mod netif;
 mod service;

@@ -257,6 +257,19 @@ mod tests {
         for bad in ["4200,", "0", "65536", "abc", "4200;9000"] { assert_eq!(parse_redundant_ports(bad), None, "{bad}"); }
         assert_eq!(parse_redundant_ports(&(1..=17).map(|p| p.to_string()).collect::<Vec<_>>().join(",")), None);
     }
+    // the same table as `redundantPortsOk` in src/derive.test.ts: keep both in step
+    #[test] fn redundant_ports_shared_vectors() {
+        let list = |ps: Vec<String>| ps.join(",");
+        let n = |k: u16| list((1..=k).map(|p| p.to_string()).collect());
+        let pad = |len: usize| list((0..15).map(|_| "1".to_string()).chain([format!("{:0>w$}", 1, w = len - 30)]).collect());
+        let cases = [
+            ("".to_string(), true), (" 4200, 9000,4200 ".into(), true), ("+443".into(), true), ("0443".into(), true),
+            ("4200,".into(), false), ("0".into(), false), ("65536".into(), false), ("abc".into(), false), ("4200;9000".into(), false),
+            (n(16), true), (n(17), false), (list(vec!["443".to_string(); 16]), true), (pad(254), true), (pad(255), false),
+        ];
+        assert_eq!((pad(254).len(), pad(255).len()), (254, 255));
+        for (text, ok) in cases { assert_eq!(parse_redundant_ports(&text).is_some(), ok, "{text:?}"); }
+    }
     #[test] fn reorder_ports_scan() {
         assert_eq!(scan_reorder_ports("443, 4500,443,abc,70000"), vec![443, 4500]);
         assert_eq!(scan_reorder_ports(&(1..=20).map(|p| p.to_string()).collect::<Vec<_>>().join(",")).len(), 16);
