@@ -33,6 +33,18 @@ e.g. `http://localhost:5173/?setup=done&conn=on&screen=paths&drop=1`
 
 The "Demo: simulate a Wi‑Fi drop" button on the Paths screen is also dev-build only.
 
+## Package (Debian/Ubuntu)
+
+`npx tauri build` → `src-tauri/target/release/bundle/deb/mqvpn-desktop_<version>_amd64.deb`.
+The package is `mqvpn-desktop` (the menu entry stays "mqvpn"); it depends on the
+`mqvpn` package, which ships the engine and `mqvpn-desktop.service`. Installing
+enables and starts that service; removing disables and stops it (an upgrade
+leaves it running). Install both in one go:
+`sudo apt install ./mqvpn_<v>_amd64.deb ./mqvpn-desktop_<v>_amd64.deb`.
+
+At the first start the app asks, through polkit, to add you to group `mqvpn`
+(the service's socket is open to that group only); sign out and back in after it.
+
 ## Structure
 
 - `src/` — Svelte 5 frontend (runes)

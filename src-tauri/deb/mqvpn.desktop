@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Network;
+Comment={{comment}}
+Exec={{exec}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Name=mqvpn
+Terminal=false
+Type=Application
