@@ -1,3 +1,4 @@
+use crate::counters::{RateMeter, Sample};
 use crate::model::*;
 use crate::settings::role_of;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +51,7 @@ pub struct EngineView {
     pub paths: Vec<(String, PathStatus)>,
     pub scheduler: SchedulerView,
     pub redundant_paused: bool,
+    pub sample: Sample,
 }
 
 /// What the attach learned from the engine.
@@ -76,6 +78,7 @@ pub struct Core {
     pub retry_at_ms: Option<i64>,
     /// Latest stats tick; None unless on.
     pub stats: Option<StatsTick>,
+    meter: RateMeter,
     messages: Vec<EngineMessage>,
     server_scheduler: Option<SchedulerStatus>,
     redundant_paused: bool,
@@ -109,7 +112,7 @@ impl Core {
             known,
             conn: ConnState::Off, settings, interfaces,
             phase: None, connected_at_ms: None, statuses: BTreeMap::new(), was_active: BTreeSet::new(),
-            attempt: 0, retry_at_ms: None, stats: None, messages: Vec::new(), server_scheduler: None,
+            attempt: 0, retry_at_ms: None, stats: None, meter: RateMeter::new(), messages: Vec::new(), server_scheduler: None,
             redundant_paused: false, generation: None, session_seq: 0, failure_due: false,
             linked: false, instance: None, mqvpn_version: None, link_error: None,
         }
@@ -199,6 +202,7 @@ impl Core {
         self.was_active.clear();
         self.attempt = 0;
         self.server_scheduler = None;
+        self.meter.reset();
     }
 
     /// The session rule: None = a past session, ignore the call; Some(true) = switched to a new one.
@@ -274,6 +278,18 @@ impl Core {
         outs.extend(backend_error.map(Out::BackendError));
         if self.conn != ConnState::On { self.stats = None; }
         outs
+    }
+
+    /// Rates only for the held session and only while on; anything else drops the meter's history.
+    pub fn stats_tick(&mut self, view: &EngineView, now_ms: i64) -> Vec<Out> {
+        if self.generation != Some(view.generation) { return vec![]; }
+        if self.conn != ConnState::On {
+            self.meter.reset();
+            self.stats = None;
+            return vec![];
+        }
+        self.stats = self.meter.sample(now_ms, &view.sample);
+        self.stats.clone().map(Out::Stats).into_iter().collect()
     }
 
     pub fn link(&mut self, l: Result<Link, ApiError>) -> Vec<Out> {
@@ -374,6 +390,7 @@ mod tests {
         EngineView {
             generation, state, connected_at_ms: None, next_retry_at_ms: None, last_error: None, paths: vec![],
             scheduler: SchedulerView { requested: "wlb".into(), applied: None }, redundant_paused: false,
+            sample: Default::default(),
         }
     }
     fn with_paths(paths: &[(&str, PathStatus)], view: EngineView) -> EngineView {
@@ -629,6 +646,20 @@ mod tests {
         }
         let m = c.snapshot().messages;
         assert_eq!((m.len(), m[0].text.as_str(), m[199].text.as_str()), (200, "5", "204"));
+    }
+    #[test] fn stats_only_while_on_and_for_the_held_generation() {
+        let mut c = core();
+        c.apply(&v(1, Connecting), 0);
+        assert_eq!(c.stats_tick(&v(1, Connecting), 1_000), vec![]);
+        c.apply(&v(1, Connected), 0);
+        assert_eq!(c.stats_tick(&v(1, Connected), 2_000), vec![]);
+        let o = c.stats_tick(&v(1, Connected), 3_000);
+        assert!(matches!(&o[..], [Out::Stats(_)]), "{o:?}");
+        assert!(c.stats.is_some());
+        assert_eq!(c.stats_tick(&v(0, Connected), 4_000), vec![]);
+        c.apply(&v(2, Connecting), 0);
+        c.apply(&v(2, Connected), 0);
+        assert_eq!(c.stats_tick(&v(2, Connected), 5_000), vec![]);
     }
     #[test] fn check_connect_requires_server_and_key() {
         let mut c = core();
