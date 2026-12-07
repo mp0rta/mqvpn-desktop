@@ -30,7 +30,7 @@
         <div style="font-size: 11px; color: var(--t2); margin-top: 2px; line-height: 1.4">{caption}</div>
       {/if}
     </div>
-    <Toggle {on} {onclick} disabled={lockable && locked} />
+    <Toggle {on} {onclick} label={title} disabled={lockable && locked} />
   </div>
 {/snippet}
 
