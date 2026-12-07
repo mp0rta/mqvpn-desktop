@@ -1,6 +1,7 @@
 // Tray icon: state colour, ↓↑ title, hover text and menu (handoff README "Tray").
 use crate::model::*;
 use crate::session::{self, Backend};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -158,6 +159,7 @@ pub fn show_window(app: &AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+    app.state::<Backend>().send(session::Msg::Visible(true));
 }
 
 fn on_menu(app: &AppHandle, e: MenuEvent) {
@@ -204,16 +206,20 @@ impl Tray {
         Ok(Self { icon, shown: None, header: None, rate: None, paths: vec![] })
     }
 
-    /// Reads Core twice a second, like session::tick, and shows what changed.
+    /// Shows what changed whenever the worker signals, and each second while a clock, countdown
+    /// or rate is on screen.
     pub fn run(mut self, app: AppHandle) {
         let b = app.state::<Backend>();
+        let Some(signal) = b.tray_signal() else { return };
         loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let v = {
+            let (v, live) = {
                 let core = b.core();
-                view(&core.snapshot(), core.down_paths().len(), core.stats.as_ref(), core.retry_at_ms, session::now_ms())
+                let v = view(&core.snapshot(), core.down_paths().len(), core.stats.as_ref(), core.retry_at_ms, session::now_ms());
+                (v, matches!(core.conn, ConnState::On | ConnState::Connecting | ConnState::Reconnecting))
             }; // lock dropped here: tray calls wait on the main thread, which takes the lock at quit
             self.show(&app, v);
+            let t = Duration::from_secs(if live { 1 } else { 3600 });
+            if let Err(RecvTimeoutError::Disconnected) = signal.recv_timeout(t) { return; }
         }
     }
 

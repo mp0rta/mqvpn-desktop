@@ -2,14 +2,16 @@ use crate::cmp::{self, Line};
 use crate::core::{Core, EngineState, Out};
 use crate::engine::{self, Event};
 use crate::model::*;
+use crate::service::{self, Transport};
 use crate::{netif, settings};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const SYS_NET: &str = "/sys/class/net";
@@ -17,22 +19,50 @@ const SYS_NET: &str = "/sys/class/net";
 pub struct Backend {
     core: Mutex<Core>,
     settings_file: PathBuf,
+    tx: Sender<Msg>,
+    rx: Mutex<Option<Receiver<Msg>>>,
+    tray_tx: SyncSender<()>,
+    tray_rx: Mutex<Option<Receiver<()>>>,
 }
 
 impl Backend {
     pub fn start() -> Self {
         let settings_file = settings::settings_path();
         let core = Core::new(settings::load(&settings_file), netif::list_interfaces(Path::new(SYS_NET)));
-        Self { core: Mutex::new(core), settings_file }
+        let (tx, rx) = mpsc::channel();
+        let (tray_tx, tray_rx) = mpsc::sync_channel(1);
+        Self {
+            core: Mutex::new(core), settings_file, tx, rx: Mutex::new(Some(rx)),
+            tray_tx, tray_rx: Mutex::new(Some(tray_rx)),
+        }
     }
 
     pub(crate) fn core(&self) -> MutexGuard<'_, Core> { self.core.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    pub fn shutdown(&self) {}
+    pub fn spawn_worker(&self, app: AppHandle) {
+        let Some(rx) = self.rx.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let b = app.state::<Backend>();
+            run(rx, tx, &b.core, service::open, |outs| emit_all(&app, outs));
+        });
+    }
+
+    pub fn send(&self, m: Msg) { let _ = self.tx.send(m); }
+
+    pub fn tray_signal(&self) -> Option<Receiver<()>> { self.tray_rx.lock().unwrap_or_else(PoisonError::into_inner).take() }
+
+    pub fn shutdown(&self) {
+        let (tx, rx) = mpsc::channel();
+        self.send(Msg::Quit(tx));
+        let _ = rx.recv_timeout(Duration::from_secs(4));
+    }
 }
 
 /// Must be called while holding the core lock: that is what makes delivery order = emission order (§1.2).
 pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
+    // full means a wake is already pending; the tray reads Core afresh anyway
+    if !outs.is_empty() { let _ = app.state::<Backend>().tray_tx.try_send(()); }
     for o in outs {
         let name = o.event_name();
         // Emit errors (e.g. window already gone at quit) leave nothing useful to do.
@@ -54,15 +84,90 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// 500 ms loop: interface changes (§5).
-pub fn tick(app: AppHandle) {
-    let b = app.state::<Backend>();
+/// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§5).
+/// The core lock is held only for a `Core` call and its emit, never across I/O or the scan.
+fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(Vec<Out>)) {
+    let t0 = Instant::now();
+    let mono = || t0.elapsed().as_millis() as u64;
+    let lock = || core.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut w = Worker::new();
+    let mut writer: Option<Box<dyn Write + Send>> = None;
+    let mut abort: Option<Box<dyn Fn() + Send>> = None;
+    let mut next_scan = 0;
     loop {
-        thread::sleep(Duration::from_millis(500));
-        let ifs = netif::list_interfaces(Path::new(SYS_NET));
-        let mut core = b.core();
-        let outs = core.on_interfaces(ifs);
-        emit_all(&app, outs);
+        if mono() >= next_scan {
+            let ifs = netif::list_interfaces(Path::new(SYS_NET));
+            let mut c = lock();
+            emit(c.on_interfaces(ifs));
+            next_scan = mono() + w.idle_ms(&c);
+        }
+        let wait = w.deadline().min(next_scan).saturating_sub(mono());
+        let ev = match rx.recv_timeout(Duration::from_millis(wait)) {
+            Ok(m) => Ev::Msg(m),
+            Err(RecvTimeoutError::Timeout) if mono() >= w.deadline() => Ev::Tick,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let (mut ev, mut fresh) = (Some(ev), None);
+        while let Some(e) = ev.take() {
+            let s = {
+                let mut c = lock();
+                let mut s = w.step(&mut c, e, mono(), now_ms());
+                emit(std::mem::take(&mut s.outs));
+                s
+            };
+            if let Some(r) = fresh.take() {
+                let (n, tx) = (w.attach_no(), tx.clone());
+                thread::spawn(move || read(r, n, tx));
+            }
+            if s.abort {
+                if let Some(a) = abort.take() { a(); }
+                writer = None;
+            }
+            if let Some(wr) = writer.as_mut() {
+                for line in &s.write {
+                    if let Err(e) = wr.write_all(line.as_bytes()) {
+                        let _ = tx.send(Msg::Gone(w.attach_no(), e.to_string()));
+                        break;
+                    }
+                }
+            }
+            if s.open {
+                // opened before any other event: a due Tick would ask again while one is under way
+                ev = Some(match open() {
+                    Ok(t) => {
+                        writer = Some(t.writer);
+                        abort = Some(t.abort);
+                        fresh = Some(t.reader);
+                        Ev::Opened
+                    }
+                    Err(e) => Ev::OpenFailed(service::open_error(&e)),
+                });
+            }
+        }
+        if w.done() {
+            if let Some(a) = abort.take() { a(); }
+            return;
+        }
+    }
+}
+
+/// Reader thread of attach `n`: one `Msg` per line, then `Gone` once.
+fn read(reader: Box<dyn Read + Send>, n: u32, tx: Sender<Msg>) {
+    let mut r = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let gone = match r.read_until(b'\n', &mut buf) {
+            Ok(0) => "connection closed".to_string(),
+            Ok(_) => {
+                if tx.send(Msg::Line(n, String::from_utf8_lossy(&buf).into_owned())).is_err() { return; }
+                continue;
+            }
+            Err(e) => e.to_string(),
+        };
+        let _ = tx.send(Msg::Gone(n, gone));
+        return;
     }
 }
 
@@ -71,19 +176,31 @@ fn persist(app: &AppHandle, b: &Backend, s: &AppSettings) -> Result<(), ApiError
 }
 
 // `async` runs these sync bodies on the thread pool, so their emits queue through the event-loop
-// proxy FIFO with pump/ticker emits; on the main thread they would eval inline and jump the queue (§1.2).
+// proxy FIFO with the worker's emits; on the main thread they would eval inline and jump the queue (§1.2).
 #[tauri::command(async)]
 pub fn get_snapshot(b: State<'_, Backend>) -> Snapshot {
     b.core().snapshot()
 }
 
 #[tauri::command(async)]
-pub fn connect(_app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
-    b.core().check_connect()
+pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
+    // fresh scan, outside the lock: the list can be 5 s old while hidden, and an unplugged adapter
+    // in the config makes mqvpn refuse the session
+    let ifs = netif::list_interfaces(Path::new(SYS_NET));
+    let cfg = {
+        let mut core = b.core();
+        let outs = core.on_interfaces(ifs);
+        emit_all(&app, outs);
+        core.check_connect()?;
+        settings::mqvpn_config(&core.settings, &core.interfaces)
+    };
+    b.send(Msg::Connect(cfg));
+    Ok(())
 }
 
 #[tauri::command(async)]
-pub fn disconnect(_b: State<'_, Backend>) -> Result<(), ApiError> {
+pub fn disconnect(b: State<'_, Backend>) -> Result<(), ApiError> {
+    b.send(Msg::Disconnect);
     Ok(())
 }
 
@@ -971,5 +1088,70 @@ mod tests {
         r.reply(id, status(1, "closed"));
         assert!(r.w.done());
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_thread_attaches_to_a_fake_service() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::{Duration, Instant};
+
+        let path = std::env::temp_dir().join(format!("mqvpn-session-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (peer_tx, peer_rx) = mpsc::channel();
+        let fake = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(listener); // the reattach after the close must fail
+            peer_tx.send(stream.try_clone().unwrap()).unwrap();
+            let mut w = stream.try_clone().unwrap();
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { return };
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let result = match req["method"].as_str().unwrap() {
+                    "system.hello" => json!({"endpoint_version": "0.22.0", "capabilities": ["status", "events", "session"], "instance_id": "A"}),
+                    "events.list" => page(vec![]),
+                    "events.subscribe" => json!({"stream_id": 1}),
+                    "status.get" => status(0, "closed"),
+                    m => panic!("unexpected {m}"),
+                };
+                let reply = json!({"jsonrpc": "2.0", "id": req["id"], "result": result});
+                if w.write_all(format!("{reply}\n").as_bytes()).is_err() { return; }
+            }
+        });
+
+        let core = Mutex::new(Core::new(AppSettings::default(), vec![]));
+        let (tx, rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel::<Vec<Out>>();
+        thread::scope(|sc| {
+            let worker = {
+                let (tx, path, core) = (tx.clone(), path.clone(), &core);
+                sc.spawn(move || run(rx, tx, core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap()))
+            };
+            let mut outs = vec![];
+            // waits on emits, at most `limit`, until `done` holds
+            let mut wait = |limit: Duration, done: &dyn Fn(&[Out], &Core) -> bool| {
+                let end = Instant::now() + limit;
+                loop {
+                    if done(&outs, &core.lock().unwrap()) { return; }
+                    let left = end.saturating_duration_since(Instant::now());
+                    outs.extend(out_rx.recv_timeout(left).expect("condition not met in time"));
+                }
+            };
+            wait(Duration::from_secs(2), &|outs, c| {
+                outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
+                    && c.conn == ConnState::Off && c.linked()
+            });
+            let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            peer.shutdown(std::net::Shutdown::Both).unwrap();
+            wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Error);
+            let (qtx, qrx) = mpsc::channel();
+            tx.send(Msg::Quit(qtx)).unwrap();
+            qrx.recv_timeout(Duration::from_secs(1)).expect("quit not answered");
+            worker.join().unwrap();
+        });
+        fake.join().unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 }

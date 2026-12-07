@@ -135,6 +135,7 @@ impl Core {
         }
     }
 
+    #[cfg(test)]
     pub fn linked(&self) -> bool { self.linked }
 
     fn backend(&self) -> BackendInfo {
