@@ -37,7 +37,8 @@ pub fn view(status_result: &Value) -> Option<EngineView> {
     let mut paths: Vec<(String, PathStatus)> = vec![];
     let mut path_samples = vec![];
     for p in status_result["paths"].as_array().map_or(&[][..], |a| a) {
-        let Some(ifname) = p["interface"].as_str().filter(|i| !i.is_empty()) else { continue };
+        // "" = bound to no interface (a session another program started without `paths`)
+        let ifname = p["interface"].as_str().unwrap_or("");
         let st = match p["state"].as_str() {
             Some("adding") => PathStatus::Pending,
             Some("active") => PathStatus::Active,
@@ -53,6 +54,7 @@ pub fn view(status_result: &Value) -> Option<EngineView> {
             srtt_ms: p["srtt_ms"].as_f64().unwrap_or(0.0),
             active: st == PathStatus::Active,
         });
+        if ifname.is_empty() { continue; } // sampled for latency above; no row to show it on
         // a stale closed slot must not hide the live path on the same interface
         match paths.iter_mut().find(|x| x.0 == ifname) {
             Some(x) if x.1 == PathStatus::Closed => x.1 = st,
@@ -261,7 +263,7 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_path_is_skipped() {
+    fn unnamed_path_is_sampled_but_not_listed() {
         let v = view(&status_with(|v| v["paths"] = json!([
             {"interface": "", "state": "active"},
             {"interface": "x0", "state": "weird"},
@@ -270,6 +272,8 @@ mod tests {
             {"interface": "wlan0", "state": "adding"},
         ]))).unwrap();
         assert_eq!(v.paths, vec![("eth0".to_string(), PathStatus::Active), ("wlan0".to_string(), PathStatus::Pending)]);
+        assert_eq!(v.sample.paths.iter().map(|p| (p.ifname.as_str(), p.active)).collect::<Vec<_>>(),
+            [("", true), ("eth0", false), ("eth0", true), ("wlan0", false)]);
     }
 
     #[test]

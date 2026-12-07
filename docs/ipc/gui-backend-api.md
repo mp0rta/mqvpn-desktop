@@ -1,4 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev11)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev12)
 
 Status: **draft for review** · Target: M2 (resident service integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
@@ -6,6 +6,20 @@ Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.m
 lists).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev11 → rev12 (defects from the service integration, 2026-12-07):
+- §9.1 / §7: the watchdog measures the age of the oldest unanswered request
+  (was: silence on the line) and waits 60 s (was 15 s), so a session start
+  that resolves a name slowly is no longer reported as `ipc-lost`.
+- §9.4: an accepted connect ends the "old backlog" of a first attach, so a
+  connect sent while the backlog is still being listed reports its failure.
+- §9.5: Quit while detached attaches once to send the disconnect (was:
+  answers at once). A connect from the tray that fails raises the window.
+- §9.6: a `status.get` that is not a sample also resets the meter while
+  `conn` is not `on`; a sample that yields no tick keeps the shown stats.
+- §9.3 / §9.6: a path without an interface name counts for `latencyMs`.
+- §9.4: notes that CMP 1.0 has no record type with `notify: true`.
+- §7: the error banner shows `detail` as its tooltip.
 
 rev10 → rev11 (resident service replaces the sidecar, 2026-12-07; spec `docs/superpowers/specs/2026-12-07-service-cmp-design.md`):
 - §9 rewritten: one worker thread owns the link to `mqvpn-desktop.service`
@@ -487,7 +501,7 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 | `auth-failed` | session `last_error.code` `1007` | "The access key was rejected. Check it with your server admin." |
 | `protocol` | session `last_error.code` `1013` | "The server doesn't support this version of mqvpn." |
 | `engine` | every other session `last_error.code`; a `session.connect` error other than `1002`/`1015` | "The VPN engine hit an internal error." |
-| `ipc-lost` | socket EOF, read or write error; 15 s with a request outstanding and no line from the service | "Lost contact with the VPN engine." |
+| `ipc-lost` | socket EOF, read or write error; a request unanswered for 60 s | "Lost contact with the VPN engine." |
 | `config-io` | settings write failed | "Couldn't save settings." |
 
 `conn: 'error'` means only that the service cannot be reached: its error is
@@ -497,6 +511,7 @@ ends by itself is `off` with an error (§9.4), as before.
 Every CMP error code maps to exactly one code (default `engine`), so new
 service errors cannot break the mapping. `detail` carries the CMP error
 message (or, for the link codes, the OS error or what the hello lacked).
+The error banner shows `message`, with `detail` as its tooltip.
 
 ## 8. Settings persistence & config mapping
 
@@ -592,10 +607,10 @@ Deadlines (monotonic clock):
   while `conn` is not `off` or the window is visible, every 5 s otherwise
   (`off` and hidden in the tray). Notifications, command replies
   and `Visible(true)` wake the poll at once.
-- *Watchdog*: 15 s with a request outstanding and no line from the service
-  → the link is aborted with `ipc-lost`. A slow reply alone is not a loss:
-  the service answers nothing while a session start resolves the server
-  name.
+- *Watchdog*: a request unanswered for 60 s → the link is aborted with
+  `ipc-lost`. Other lines do not make a request younger. The limit is above
+  the longest name resolution: the service answers nothing while a session
+  start resolves the server name.
 - *Attach back-off*: 0.5 s, doubling to 5 s; reset by `Visible(true)` and by
   a completed attach.
 
@@ -637,7 +652,7 @@ Session data (the message list, `sessionSeq`) is kept across a detach.
 | `session.connected_at` | `connectedAtMs` |
 | `session.next_retry_at` | `reconnect-pending` (§5) |
 | `session.last_error` | the error content of §9.4, mapped per §7 |
-| `paths[]`: `interface`, `state` | path status by interface name (`adding` → `pending`); a path without an interface name is skipped; a `closed` entry gives way to a live path on the same interface |
+| `paths[]`: `interface`, `state` | path status by interface name (`adding` → `pending`); a path without an interface name has no row (it only counts for `latencyMs`, §9.6); a `closed` entry gives way to a live path on the same interface |
 | `paths[]`: `rx_bytes`, `tx_bytes`, `srtt_ms`; `traffic`: `rx_bytes`, `tx_bytes`, `dgram_sent`, `dgram_lost` | stats (§9.6) |
 | `multipath.scheduler`: `requested`, `applied` | `SchedulerStatus.requested` / `server` |
 | `multipath.redundant_paused` | `redundantPaused` |
@@ -680,14 +695,18 @@ obeys the session rule. A record yields up to two things:
 `": "` and `data.last_error.message` when the record has one. `notify` is
 `true` only for a live record whose type is not `session.*`, `path.*` or
 `multipath.*` (those already drive `conn-state`, `reconnect-pending`, the
-failover banner and `redundant`).
+failover banner and `redundant`). CMP 1.0 defines no other type that has a
+message, so no record has `notify: true` today; the rule is for types a
+later CMP adds.
 
 **Failure**: a live `session.closed` or `session.reconnecting` record whose
 `data.last_error` is not null. "Live" means not old: a notification, or a
 listed record the GUI missed (listed while subscribed, or after a re-attach
 to the same instance). Only the backlog listed from cursor 0 (first attach,
 new instance) is old, so replaying it fills the list with the newest
-session's messages without raising banners or errors.
+session's messages without raising banners or errors. An accepted connect
+(§9.5) ends the old backlog: what is listed after it is live, and the
+session rule drops the records of older sessions.
 
 Errors: the record is the trigger, the view is the content. A failure
 marks its generation "failure due". The next `status.get` view of that
@@ -713,22 +732,27 @@ views.
   error → `backend-error` (`engine`). While not attached: `backend-error`
   with `Snapshot.error` (`service-unavailable` when there is none yet),
   and a detached worker tries to attach at once.
+  A connect from the tray menu has no window to report to: if it ends in an
+  error (a `backend-error`, or a `conn-state` with `error`) before `on`, the
+  backend shows the window, where the banner is.
 - `disconnect`: `session.disconnect`; its reply wakes the poll. Ignored while
   not attached.
 - Quit (app exit; closing the window to the tray is not Quit): the worker
   drops later `Connect`s, sends `session.disconnect` (once attached, if an
   attach is under way), and after its reply polls `status.get` until a view
   reads `closed`; then it answers. The app waits at most 4 s. Detached, it
-  answers at once. If the service is busy resolving a name for longer, the
+  attaches at once, without the back-off, and does the same; if that attach
+  fails it answers. If the service is busy resolving a name for longer, the
   app exits with the disconnect sent but not yet handled. A GUI crash leaves
   the session up; the next start adopts it (§9.3).
 
 ### 9.6 Stats
 
 A `status.get` sent at least 500 ms after the last sample is a sample.
-Samples feed the rate meter only for the session the core shows; one
-taken while `conn` is not `on` resets the meter, as does a session switch. A sample whose poll is delayed is skipped, never queued. The first
-sample after a reset yields no `stats-tick`.
+Samples feed the rate meter only for the session the core shows; any view
+while `conn` is not `on` resets the meter, as does a session switch. A sample whose poll is delayed is skipped, never queued. The first
+sample after a reset yields no `stats-tick`, nor does one taken when the
+clock did not advance; the latter leaves the last tick in place.
 
 - `dlMbps` / `ulMbps`: Δ`traffic.rx_bytes` / Δ`traffic.tx_bytes` between two
   samples, divided by the measured time between them. `totalRxBytes` /
@@ -739,7 +763,8 @@ sample after a reset yields no `stats-tick`.
   the total. Paths on the same interface are summed.
 - `latencyMs`: the paths' `srtt_ms` weighted by their byte deltas (both
   directions); when no bytes moved, the lowest `srtt_ms` of the `active`
-  paths; `null` when there is none.
+  paths; `null` when there is none. A path without an interface name counts
+  here but has no `perPath` entry.
 - `lossPct`: 100 × Δ`traffic.dgram_lost` / Δ`traffic.dgram_sent` over the
   samples of the last 5 s; `null` when nothing was sent.
 - A counter that goes backwards counts as 0.

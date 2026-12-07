@@ -29,6 +29,8 @@ export interface Banner {
   kind: BannerKind;
   /** Auto-dismissing notice (generic warning, scheduler): a generic error may replace it. */
   soft?: boolean;
+  /** Technical detail of an error, shown as the banner's tooltip. */
+  detail?: string;
 }
 
 export interface Settings {
