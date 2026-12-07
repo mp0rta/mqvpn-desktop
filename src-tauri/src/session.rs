@@ -1,7 +1,12 @@
-use crate::core::{Core, Out};
+use crate::cmp::{self, Line};
+use crate::core::{Core, EngineState, Out};
+use crate::engine::{self, Event};
 use crate::model::*;
 use crate::{netif, settings};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -105,4 +110,866 @@ pub fn save_settings(app: AppHandle, b: State<'_, Backend>, patch: serde_json::V
     persist(&app, &b, &next)?;
     core.settings = next;
     Ok(AppSettings { auth_key: None, ..core.settings.clone() })
+}
+
+// ---- The worker: the whole management link as a pure step function (spec D2, D3, D6). ----
+
+const WATCHDOG_MS: u64 = 15_000;
+
+pub enum Msg {
+    /// From the reader thread of attach N; `Gone` carries the error text.
+    Line(u32, String),
+    Gone(u32, String),
+    Connect(Value),
+    Disconnect,
+    /// Window shown / hidden; `true` also refreshes now.
+    Visible(bool),
+    Quit(Sender<()>),
+}
+
+pub enum Ev { Msg(Msg), Tick, Opened, OpenFailed(ApiError) }
+
+#[derive(Default)]
+pub struct Step { pub write: Vec<String>, pub outs: Vec<Out>, pub open: bool, pub abort: bool }
+
+enum Kind { Hello, EventsList, Subscribe, Status { sample: bool, quit: bool }, Connect, Disconnect, QuitDisconnect }
+
+#[derive(Clone, Copy)]
+enum Attach { Detached { at: u64 }, HelloSent, Ready }
+
+/// Everything a detach clears.
+#[derive(Default)]
+struct PerAttach {
+    pending: HashMap<u64, Kind>,
+    dirty: bool,
+    listing: bool,
+    subscribed: bool,
+    /// Notifications not yet handed to `Core`, by sequence; all above the cursor.
+    buffer: BTreeMap<u64, Event>,
+    quiet_since: u64,
+    /// The listing started at cursor 0: its backlog before the subscription is old, not missed.
+    old_backlog: bool,
+}
+
+pub struct Worker {
+    attach: Attach,
+    attach_no: u32,
+    a: PerAttach,
+    /// The highest sequence handed to `Core`, and the instance it belongs to.
+    cursor: u64,
+    cursor_instance: Option<String>,
+    backoff: u64,
+    visible: bool,
+    quitting: bool,
+    quit_tx: Option<Sender<()>>,
+    next_id: u64,
+    next_poll: u64,
+    next_sample: u64,
+}
+
+impl Worker {
+    pub fn new() -> Self {
+        Self {
+            attach: Attach::Detached { at: 0 }, attach_no: 0, a: PerAttach::default(), cursor: 0, cursor_instance: None,
+            backoff: 500, visible: true, quitting: false, quit_tx: None, next_id: 0, next_poll: 0, next_sample: 0,
+        }
+    }
+
+    pub fn attach_no(&self) -> u32 { self.attach_no }
+
+    pub fn done(&self) -> bool { self.quitting && self.quit_tx.is_none() }
+
+    pub fn idle_ms(&self, core: &Core) -> u64 { if core.conn != ConnState::Off || self.visible { 500 } else { 5_000 } }
+
+    pub fn deadline(&self) -> u64 {
+        if let Attach::Detached { at } = self.attach { return at; }
+        let poll = if self.quit_status_due() || self.can_poll() { self.next_poll } else { u64::MAX };
+        let watchdog = if self.a.pending.is_empty() { u64::MAX } else { self.a.quiet_since + WATCHDOG_MS };
+        poll.min(watchdog)
+    }
+
+    pub fn step(&mut self, core: &mut Core, ev: Ev, mono_ms: u64, now_ms: i64) -> Step {
+        let mut s = Step::default();
+        let detached = matches!(self.attach, Attach::Detached { .. });
+        match ev {
+            Ev::Tick => self.tick(core, mono_ms, &mut s),
+            Ev::Opened if detached => {
+                self.attach_no += 1;
+                self.attach = Attach::HelloSent;
+                self.write(Kind::Hello, "system.hello", Some(engine::hello_params()), mono_ms, &mut s);
+            }
+            Ev::OpenFailed(e) if detached => self.detach(core, e, mono_ms, &mut s),
+            Ev::Opened | Ev::OpenFailed(_) => {}
+            Ev::Msg(Msg::Line(n, line)) if !detached && n == self.attach_no => {
+                self.a.quiet_since = mono_ms;
+                self.line(core, &line, mono_ms, now_ms, &mut s);
+            }
+            Ev::Msg(Msg::Gone(n, text)) if !detached && n == self.attach_no => {
+                self.detach(core, ApiError::new(ErrorCode::IpcLost, Some(text)), mono_ms, &mut s);
+            }
+            Ev::Msg(Msg::Line(..) | Msg::Gone(..)) => {}
+            Ev::Msg(Msg::Connect(config)) => match self.attach {
+                _ if self.quitting => {}
+                Attach::Ready => {
+                    self.write(Kind::Connect, "session.connect", Some(engine::connect_params(config)), mono_ms, &mut s);
+                }
+                _ => {
+                    let e = core.snapshot().error.unwrap_or_else(|| ApiError::new(ErrorCode::ServiceUnavailable, None));
+                    s.outs.push(Out::BackendError(e));
+                    if detached { self.attach = Attach::Detached { at: mono_ms }; }
+                }
+            },
+            Ev::Msg(Msg::Disconnect) => {
+                if let Attach::Ready = self.attach { self.write(Kind::Disconnect, "session.disconnect", None, mono_ms, &mut s); }
+            }
+            Ev::Msg(Msg::Visible(v)) => {
+                self.visible = v;
+                if v {
+                    self.backoff = 500;
+                    if detached {
+                        self.attach = Attach::Detached { at: mono_ms };
+                        s.open = true;
+                    } else {
+                        self.poll(mono_ms, &mut s);
+                    }
+                }
+            }
+            Ev::Msg(Msg::Quit(tx)) => {
+                self.quitting = true;
+                self.quit_tx = Some(tx);
+                match self.attach {
+                    Attach::Detached { .. } => self.answer_quit(),
+                    Attach::HelloSent => {} // continues as ready once the hello is accepted
+                    Attach::Ready => self.write(Kind::QuitDisconnect, "session.disconnect", None, mono_ms, &mut s),
+                }
+            }
+        }
+        s
+    }
+
+    fn tick(&mut self, core: &mut Core, mono: u64, s: &mut Step) {
+        match self.attach {
+            Attach::Detached { at } => s.open = mono >= at,
+            _ if !self.a.pending.is_empty() && mono.saturating_sub(self.a.quiet_since) >= WATCHDOG_MS => {
+                let e = ApiError::new(ErrorCode::IpcLost, Some("the service sent nothing for 15 s".into()));
+                self.detach(core, e, mono, s);
+            }
+            _ if mono < self.next_poll => {}
+            _ if self.quit_status_due() => self.status(true, mono, s),
+            _ if self.can_poll() => self.poll(mono, s),
+            _ => {}
+        }
+    }
+
+    fn line(&mut self, core: &mut Core, line: &str, mono: u64, now: i64, s: &mut Step) {
+        match cmp::classify(line) {
+            Line::Reply { id, result } => {
+                if let Some(kind) = self.a.pending.remove(&id) { self.reply(core, kind, result, mono, now, s); }
+            }
+            // the subscribe reply precedes every notification of its stream (CMP §8.5)
+            Line::Notify { method, params } if self.a.subscribed => match method.as_str() {
+                "events.notify" => self.notified(core, &params, mono, s),
+                "stream.overflow" if !self.a.listing => self.list(mono, s),
+                _ => {}
+            },
+            Line::Notify { .. } | Line::Garbage => {}
+        }
+    }
+
+    fn reply(&mut self, core: &mut Core, kind: Kind, result: Result<Value, cmp::RpcError>, mono: u64, now: i64, s: &mut Step) {
+        match (kind, result) {
+            (Kind::Hello, Ok(r)) => match engine::link(&r) {
+                Ok(l) => self.linked(core, l, mono, s),
+                Err(e) => self.detach(core, e, mono, s),
+            },
+            (Kind::Hello | Kind::EventsList | Kind::Subscribe, Err(e)) => {
+                self.detach(core, ApiError::new(ErrorCode::ServiceUnavailable, Some(e.message)), mono, s);
+            }
+            (Kind::EventsList, Ok(r)) => self.page(core, &r, mono, s),
+            (Kind::Subscribe, Ok(_)) => {
+                self.a.subscribed = true;
+                self.backoff = 500;
+                self.poll(mono, s);
+            }
+            (Kind::Status { sample, quit }, r) => {
+                let view = r.ok().and_then(|r| engine::view(&r));
+                if let Some(v) = &view {
+                    s.outs.extend(core.apply(v, now));
+                    if sample { s.outs.extend(core.stats_tick(v, now)); }
+                }
+                self.next_poll = mono + self.idle_ms(core);
+                if quit && view.is_some_and(|v| v.state == EngineState::Closed) { self.answer_quit(); }
+                if self.a.dirty { self.poll(mono, s); }
+            }
+            (Kind::Connect, r) => {
+                match r {
+                    Ok(r) => if let Some(g) = engine::generation_of(&r) { s.outs.extend(core.connect_accepted(g)); },
+                    Err(e) => s.outs.extend(engine::rpc_error(&e).map(Out::BackendError)),
+                }
+                self.poll(mono, s);
+            }
+            (Kind::Disconnect, _) => self.poll(mono, s),
+            // known limit: an error reply is not retried; `shutdown` gives up after 4 s
+            (Kind::QuitDisconnect, _) => self.status(true, mono, s),
+        }
+    }
+
+    fn linked(&mut self, core: &mut Core, l: crate::core::Link, mono: u64, s: &mut Step) {
+        if self.cursor_instance.as_deref() != Some(l.instance.as_str()) {
+            // sequences restart with the service process
+            self.cursor = 0;
+            self.cursor_instance = Some(l.instance.clone());
+        }
+        self.a.old_backlog = self.cursor == 0;
+        s.outs.extend(core.link(Ok(l)));
+        self.attach = Attach::Ready;
+        self.list(mono, s);
+        if self.quit_tx.is_some() { self.write(Kind::QuitDisconnect, "session.disconnect", None, mono, s); }
+    }
+
+    fn list(&mut self, mono: u64, s: &mut Step) {
+        self.a.listing = true;
+        self.write(Kind::EventsList, "events.list", Some(engine::list_params(self.cursor)), mono, s);
+    }
+
+    fn page(&mut self, core: &mut Core, r: &Value, mono: u64, s: &mut Step) {
+        self.a.listing = false;
+        let events = engine::listed(r, self.a.subscribed || !self.a.old_backlog);
+        let last = events.last().map_or(0, |e| e.sequence);
+        if last > self.cursor {
+            for e in events.into_iter().filter(|e| e.sequence > self.cursor) {
+                // an entry already buffered came as a notification and wins
+                self.a.buffer.entry(e.sequence).or_insert(e);
+            }
+            let rest = self.a.buffer.split_off(&(last + 1));
+            for e in std::mem::replace(&mut self.a.buffer, rest).into_values() { self.hand(core, e, s); }
+            return self.list(mono, s);
+        }
+        while let Some(e) = self.a.buffer.remove(&(self.cursor + 1)) { self.hand(core, e, s); }
+        // known limit: the listing ends at the first page that adds nothing, so it would never end
+        // if events arrived faster than one list round trip
+        if !self.a.buffer.is_empty() {
+            self.list(mono, s); // a gap: events were dropped while this listing was outstanding
+        } else if !self.a.subscribed {
+            self.write(Kind::Subscribe, "events.subscribe", Some(engine::subscribe_params(self.cursor)), mono, s);
+        } else {
+            self.poll(mono, s);
+        }
+    }
+
+    fn notified(&mut self, core: &mut Core, params: &Value, mono: u64, s: &mut Step) {
+        let Some(e) = engine::notified(params, true) else { return };
+        if e.sequence <= self.cursor { return; }
+        if e.sequence == self.cursor + 1 && !self.a.listing {
+            self.hand(core, e, s);
+            return self.poll(mono, s);
+        }
+        // known limit: after an overflow, a queued notification that arrives after a page already
+        // passed it is dropped above; it matters only if the event also left the service's log
+        self.a.buffer.entry(e.sequence).or_insert(e);
+        if !self.a.listing { self.list(mono, s); }
+    }
+
+    /// The one place a record reaches `Core` and the cursor moves.
+    fn hand(&mut self, core: &mut Core, e: Event, s: &mut Step) {
+        if let Some((g, r)) = e.record { s.outs.extend(core.on_record(g, r)); }
+        self.cursor = e.sequence;
+    }
+
+    fn status_in_flight(&self) -> bool { self.a.pending.values().any(|k| matches!(k, Kind::Status { .. })) }
+
+    fn can_poll(&self) -> bool {
+        self.a.subscribed && !self.status_in_flight() && !self.a.pending.values().any(|k| matches!(k, Kind::Connect))
+    }
+
+    /// Ready, quitting, the disconnect answered and no `quit` status in flight.
+    fn quit_status_due(&self) -> bool {
+        matches!(self.attach, Attach::Ready) && self.quit_tx.is_some()
+            && !self.a.pending.values().any(|k| matches!(k, Kind::QuitDisconnect | Kind::Status { quit: true, .. }))
+    }
+
+    fn poll(&mut self, mono: u64, s: &mut Step) {
+        if !self.a.subscribed { return; }
+        if !self.can_poll() {
+            self.a.dirty = true;
+            return;
+        }
+        self.a.dirty = false;
+        self.status(false, mono, s);
+    }
+
+    fn status(&mut self, quit: bool, mono: u64, s: &mut Step) {
+        let sample = mono >= self.next_sample;
+        if sample { self.next_sample = mono + 500; }
+        self.write(Kind::Status { sample, quit }, "status.get", None, mono, s);
+    }
+
+    fn write(&mut self, kind: Kind, method: &str, params: Option<Value>, mono: u64, s: &mut Step) {
+        if self.a.pending.is_empty() { self.a.quiet_since = mono; }
+        self.next_id += 1;
+        self.a.pending.insert(self.next_id, kind);
+        s.write.push(cmp::request(self.next_id, method, params));
+    }
+
+    fn detach(&mut self, core: &mut Core, e: ApiError, mono: u64, s: &mut Step) {
+        s.abort = !matches!(self.attach, Attach::Detached { .. });
+        // known limit: buffered notifications are dropped; they matter only if they also left the log
+        self.a = PerAttach::default();
+        self.attach = Attach::Detached { at: mono + self.backoff };
+        self.backoff = (self.backoff * 2).min(5_000);
+        s.outs.extend(core.link(Err(e)));
+        self.answer_quit();
+    }
+
+    fn answer_quit(&mut self) {
+        if let Some(tx) = self.quit_tx.take() { let _ = tx.send(()); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::sync::mpsc;
+
+    struct Rig { w: Worker, core: Core, mono: u64 }
+
+    impl Rig {
+        fn new() -> Self { Rig { w: Worker::new(), core: Core::new(AppSettings::default(), vec![]), mono: 0 } }
+        fn ev(&mut self, ev: Ev) -> Step { self.w.step(&mut self.core, ev, self.mono, 1_800_000_000_000 + self.mono as i64) }
+        fn msg(&mut self, m: Msg) -> Step { self.ev(Ev::Msg(m)) }
+        fn line(&mut self, json: Value) -> Step { let n = self.w.attach_no(); self.msg(Msg::Line(n, json.to_string())) }
+        fn reply(&mut self, id: u64, result: Value) -> Step { self.line(json!({"jsonrpc": "2.0", "id": id, "result": result})) }
+        fn fail(&mut self, id: u64, code: i64, message: &str) -> Step {
+            self.line(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
+        }
+        fn gone(&mut self, text: &str) -> Step { let n = self.w.attach_no(); self.msg(Msg::Gone(n, text.into())) }
+        fn follow(&mut self) -> Step {
+            let d = self.w.deadline();
+            assert_ne!(d, u64::MAX, "no deadline");
+            self.mono = self.mono.max(d);
+            let s = self.ev(Ev::Tick);
+            assert!(!empty(&s), "a Tick at the deadline did nothing");
+            s
+        }
+        /// `Opened` and an accepted hello; returns the hello reply's step.
+        fn hello(&mut self, instance: &str) -> Step {
+            let id = only(&self.ev(Ev::Opened), "system.hello").0;
+            self.reply(id, json!({"endpoint_version": "0.22.0", "capabilities": ["status", "events", "session"], "instance_id": instance}))
+        }
+        /// Attached to instance "A" and subscribed, the first view closed; the backlog ends at `cursor`.
+        fn live_at(&mut self, cursor: u64) {
+            assert!(self.follow().open);
+            let mut id = only(&self.hello("A"), "events.list").0;
+            if cursor > 0 { id = only(&self.reply(id, page(vec![json!({"sequence": cursor})])), "events.list").0; }
+            let id = only(&self.reply(id, page(vec![])), "events.subscribe").0;
+            let id = only(&self.reply(id, json!({"stream_id": 1})), "status.get").0;
+            self.reply(id, status(0, "closed"));
+        }
+        fn live(&mut self) { self.live_at(0) }
+        fn connected(&mut self) {
+            let id = only(&self.follow(), "status.get").0;
+            self.reply(id, status(1, "connected"));
+            assert_eq!(self.core.conn, ConnState::On);
+        }
+        fn texts(&self) -> Vec<String> { self.core.snapshot().messages.into_iter().map(|m| m.text).collect() }
+    }
+
+    fn empty(s: &Step) -> bool { s.write.is_empty() && s.outs.is_empty() && !s.open && !s.abort }
+
+    fn sent(s: &Step) -> Vec<(u64, String, Value)> {
+        s.write.iter().map(|l| {
+            assert!(l.ends_with('\n'));
+            let v: Value = serde_json::from_str(l).unwrap();
+            (v["id"].as_u64().unwrap(), v["method"].as_str().unwrap().to_string(), v["params"].clone())
+        }).collect()
+    }
+
+    /// The step wrote exactly one request, of this method: its id and params.
+    fn only(s: &Step, method: &str) -> (u64, Value) {
+        let v = sent(s);
+        assert_eq!(v.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), vec![method]);
+        (v[0].0, v[0].2.clone())
+    }
+
+    fn methods(s: &Step) -> Vec<String> { sent(s).into_iter().map(|x| x.1).collect() }
+
+    fn conn_error(s: &Step) -> Option<ApiError> {
+        s.outs.iter().find_map(|o| match o { Out::ConnState(p) => Some(p.error.clone()), _ => None }).flatten()
+    }
+
+    fn status(generation: u64, state: &str) -> Value { json!({"session": {"state": state, "generation": generation}}) }
+
+    fn closed_with_error(generation: u64) -> Value {
+        let mut v = status(generation, "closed");
+        v["session"]["last_error"] = json!({"code": 1005, "message": "could not resolve the server address"});
+        v
+    }
+
+    /// A record of generation 1 whose message text is its sequence.
+    fn rec(seq: u64, ty: &str, severity: &str, data: Value) -> Value {
+        json!({"sequence": seq, "timestamp": "2026-12-07T10:00:00.000Z", "severity": severity, "type": ty,
+               "message": seq.to_string(), "session_generation": 1, "data": data})
+    }
+    fn w(seq: u64) -> Value { rec(seq, "path.degraded", "warning", json!({})) }
+    fn closed_rec(seq: u64) -> Value {
+        rec(seq, "session.closed", "info", json!({"last_error": {"code": 1005, "message": "could not resolve the server address"}}))
+    }
+    fn warn(seq: u64) -> Value { json!({"jsonrpc": "2.0", "method": "events.notify", "params": {"stream_id": 1, "event": w(seq)}}) }
+    fn overflow() -> Value { json!({"jsonrpc": "2.0", "method": "stream.overflow", "params": {"stream_id": 1, "dropped_events": 42}}) }
+    fn page(events: Vec<Value>) -> Value { json!({"events": events}) }
+    fn texts(seqs: impl IntoIterator<Item = u64>) -> Vec<String> { seqs.into_iter().map(|s| s.to_string()).collect() }
+
+    fn unavailable() -> ApiError { ApiError::new(ErrorCode::ServiceUnavailable, Some("no socket".into())) }
+
+    #[test]
+    fn attach_sequence() {
+        let mut r = Rig::new();
+        assert!(r.ev(Ev::Tick).open);
+        let s = r.ev(Ev::Opened);
+        let (id, _) = only(&s, "system.hello");
+        assert_eq!(r.w.deadline(), r.mono + 15_000);
+        let s = r.reply(id, json!({"endpoint_version": "0.22.0", "capabilities": ["session"], "instance_id": "A"}));
+        let (id, p) = only(&s, "events.list");
+        assert_eq!(p, json!({"since": 0, "limit": 100}));
+        assert!(s.outs.iter().any(|o| matches!(o, Out::BackendInfo(_))));
+        let (id, p) = only(&r.reply(id, page(vec![])), "events.subscribe");
+        assert_eq!(p, json!({"since": 0}));
+        let (id, _) = only(&r.reply(id, json!({"stream_id": 1})), "status.get");
+        r.reply(id, status(0, "closed"));
+        assert_eq!(r.core.conn, ConnState::Off);
+        assert_eq!(r.w.deadline(), r.mono + 500);
+    }
+
+    #[test]
+    fn backlog_replays_before_subscribing() {
+        let mut r = Rig::new();
+        let id = only(&r.hello("A"), "events.list").0;
+        let s = r.reply(id, page(vec![rec(1, "session.connecting", "info", json!({})), w(2)]));
+        assert_eq!(r.core.snapshot().messages.len(), 1);
+        let (id, p) = only(&s, "events.list");
+        assert_eq!(p["since"], 2);
+        let (_, p) = only(&r.reply(id, page(vec![])), "events.subscribe");
+        assert_eq!(p, json!({"since": 2}));
+    }
+
+    #[test]
+    fn new_instance_resets_the_cursor() {
+        for (instance, since) in [("B", 0), ("A", 40)] {
+            let mut r = Rig::new();
+            r.live_at(40);
+            r.gone("eof");
+            r.mono = r.w.deadline();
+            let (id, p) = only(&r.hello(instance), "events.list");
+            assert_eq!(p["since"], since, "{instance}");
+            let (id, p) = only(&r.reply(id, page(vec![])), "events.subscribe");
+            assert_eq!(p["since"], since, "{instance}");
+            only(&r.reply(id, json!({"stream_id": 1})), "status.get");
+        }
+    }
+
+    #[test]
+    fn stale_attach_lines_are_dropped() {
+        let mut r = Rig::new();
+        r.live();
+        let n = r.w.attach_no();
+        r.gone("eof");
+        let at = r.w.deadline();
+        assert!(empty(&r.msg(Msg::Gone(n, "again".into()))));
+        assert!(empty(&r.msg(Msg::Line(n, json!({"jsonrpc": "2.0", "method": "stream.overflow", "params": {}}).to_string()))));
+        assert_eq!(r.w.deadline(), at);
+        let (id, _) = only(&r.ev(Ev::Opened), "system.hello");
+        assert_eq!(r.w.attach_no(), n + 1);
+        let hello = json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": ["session"], "instance_id": "A"}});
+        assert!(empty(&r.msg(Msg::Line(n, hello.to_string()))));
+    }
+
+    #[test]
+    fn hello_failure_reports_once() {
+        let mut r = Rig::new();
+        let id = only(&r.ev(Ev::Opened), "system.hello").0;
+        let s = r.reply(id, json!({"capabilities": ["session"]}));
+        assert!(s.abort);
+        assert_eq!(conn_error(&s).unwrap().code, ErrorCode::ServiceUnavailable);
+        assert!(empty(&r.gone("eof")));
+        assert!(r.follow().open);
+        let id = only(&r.ev(Ev::Opened), "system.hello").0;
+        let s = r.reply(id, json!({"capabilities": ["session"]}));
+        assert!(s.abort);
+        assert!(!s.outs.iter().any(|o| matches!(o, Out::ConnState(_))));
+    }
+
+    #[test]
+    fn one_poll_in_flight() {
+        let mut r = Rig::new();
+        r.live();
+        let polls: Vec<u64> = [warn(1), warn(2), warn(3)].into_iter()
+            .flat_map(|l| sent(&r.line(l))).filter(|x| x.1 == "status.get").map(|x| x.0).collect();
+        assert_eq!(polls.len(), 1);
+        let (id, _) = only(&r.reply(polls[0], status(1, "closed")), "status.get");
+        assert!(r.reply(id, status(1, "closed")).write.is_empty());
+    }
+
+    #[test]
+    fn connect_holds_the_poll() {
+        let mut r = Rig::new();
+        r.live();
+        let cfg = json!({"server": "vpn.example.org:443"});
+        let (id, p) = only(&r.msg(Msg::Connect(cfg.clone())), "session.connect");
+        assert_eq!(p["config"], cfg);
+        assert_eq!(r.w.deadline(), r.mono + 15_000);
+        r.mono += 500;
+        assert!(r.ev(Ev::Tick).write.is_empty());
+        assert!(r.line(warn(1)).write.is_empty());
+        let s = r.reply(id, json!({"session_generation": 2}));
+        assert_eq!(r.core.conn, ConnState::Connecting);
+        only(&s, "status.get");
+    }
+
+    #[test]
+    fn late_connect_rejection_is_reported() {
+        let mut r = Rig::new();
+        r.live();
+        let cfg = json!({"server": ""});
+        let id = only(&r.msg(Msg::Connect(cfg.clone())), "session.connect").0;
+        r.mono += 3_000;
+        let s = r.fail(id, 1002, "--server is required for client mode");
+        assert!(s.outs.contains(&Out::BackendError(ApiError::new(
+            ErrorCode::InvalidSettings, Some("--server is required for client mode".into())))));
+        let sid = only(&s, "status.get").0;
+        r.reply(sid, status(0, "closed"));
+        let id = only(&r.msg(Msg::Connect(cfg)), "session.connect").0;
+        let s = r.fail(id, 1015, "a session is already active");
+        assert!(!s.outs.iter().any(|o| matches!(o, Out::BackendError(_))));
+        only(&s, "status.get");
+    }
+
+    #[test]
+    fn connect_while_detached_reports_the_service() {
+        let mut r = Rig::new();
+        assert!(r.ev(Ev::Tick).open);
+        r.ev(Ev::OpenFailed(unavailable()));
+        assert!(r.w.deadline() > r.mono);
+        let s = r.msg(Msg::Connect(json!({})));
+        assert_eq!(s.outs, vec![Out::BackendError(unavailable())]);
+        assert!(s.write.is_empty());
+        assert!(r.w.deadline() <= r.mono);
+    }
+
+    #[test]
+    fn commands_work_while_relisting() {
+        let mut r = Rig::new();
+        r.live();
+        only(&r.line(overflow()), "events.list");
+        let s = r.msg(Msg::Connect(json!({})));
+        only(&s, "session.connect");
+        assert!(!s.outs.iter().any(|o| matches!(o, Out::BackendError(_))));
+        only(&r.msg(Msg::Disconnect), "session.disconnect");
+    }
+
+    #[test]
+    fn sample_deadline_is_skipped_not_queued() {
+        let mut r = Rig::new();
+        r.live();
+        r.connected();
+        let id = only(&r.follow(), "status.get").0;
+        for _ in 0..12 {
+            r.mono += 500;
+            assert!(r.ev(Ev::Tick).write.is_empty());
+        }
+        let s = r.reply(id, status(1, "connected"));
+        assert!(s.write.is_empty());
+        assert_eq!(r.w.deadline(), r.mono + 500);
+        let id = only(&r.follow(), "status.get").0;
+        let s = r.reply(id, status(1, "connected"));
+        assert_eq!(s.outs.iter().filter(|o| matches!(o, Out::Stats(_))).count(), 1);
+    }
+
+    #[test]
+    fn idle_cadence() {
+        let mut r = Rig::new();
+        r.live();
+        assert!(empty(&r.msg(Msg::Visible(false))));
+        let id = only(&r.follow(), "status.get").0;
+        r.reply(id, status(0, "closed"));
+        assert_eq!(r.w.deadline(), r.mono + 5_000);
+        let (id, _) = only(&r.msg(Msg::Visible(true)), "status.get");
+        r.reply(id, status(0, "closed"));
+        assert_eq!(r.w.deadline(), r.mono + 500);
+    }
+
+    #[test]
+    fn watchdog_aborts_after_15s() {
+        let mut r = Rig::new();
+        r.live();
+        only(&r.follow(), "status.get");
+        let t0 = r.mono;
+        r.mono = t0 + 14_999;
+        assert!(empty(&r.ev(Ev::Tick)));
+        r.mono = t0 + 15_000;
+        let s = r.ev(Ev::Tick);
+        assert!(s.abort);
+        assert_eq!(r.core.conn, ConnState::Error);
+        assert_eq!(conn_error(&s).unwrap().code, ErrorCode::IpcLost);
+        assert_eq!(r.w.deadline(), r.mono + 500);
+        let id = only(&r.hello("A"), "events.list").0;
+        let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+        only(&r.reply(id, json!({"stream_id": 1})), "status.get");
+
+        let mut r = Rig::new();
+        r.live();
+        only(&r.follow(), "status.get");
+        let t0 = r.mono;
+        r.mono = t0 + 10_000;
+        r.line(warn(1));
+        assert_eq!(r.w.deadline(), t0 + 25_000);
+        r.mono = t0 + 24_999;
+        assert!(!r.ev(Ev::Tick).abort);
+        r.mono = t0 + 25_000;
+        assert!(r.ev(Ev::Tick).abort);
+    }
+
+    #[test]
+    fn backoff_grows_and_resets() {
+        let mut r = Rig::new();
+        assert!(r.ev(Ev::Tick).open);
+        for gap in [500, 1_000, 2_000, 4_000, 5_000, 5_000] {
+            r.ev(Ev::OpenFailed(unavailable()));
+            assert_eq!(r.w.deadline(), r.mono + gap);
+            r.mono = r.w.deadline();
+            assert!(r.ev(Ev::Tick).open);
+        }
+        r.ev(Ev::OpenFailed(unavailable()));
+        assert!(r.msg(Msg::Visible(true)).open);
+        r.ev(Ev::OpenFailed(unavailable()));
+        assert_eq!(r.w.deadline(), r.mono + 500);
+    }
+
+    #[test]
+    fn overflow_keeps_queued_and_listed_events_in_order() {
+        let mut r = Rig::new();
+        r.live_at(10);
+        let (id, p) = only(&r.line(overflow()), "events.list");
+        assert_eq!(p["since"], 10);
+        assert!(empty(&r.line(warn(11))));
+        assert!(empty(&r.line(warn(12))));
+        assert!(r.texts().is_empty());
+        let s = r.reply(id, page(vec![w(40), w(41)]));
+        assert_eq!(r.texts(), texts([11, 12, 40, 41]));
+        let (id, p) = only(&s, "events.list");
+        assert_eq!(p["since"], 41);
+        r.line(warn(42));
+        let s = r.reply(id, page(vec![]));
+        assert_eq!(r.texts(), texts([11, 12, 40, 41, 42]));
+        assert!(!methods(&s).contains(&"events.list".to_string()));
+        assert!(empty(&r.line(warn(42))));
+        r.line(warn(43));
+        assert_eq!(r.texts(), texts([11, 12, 40, 41, 42, 43]));
+    }
+
+    #[test]
+    fn empty_page_with_a_gap_lists_again() {
+        let mut r = Rig::new();
+        r.live_at(20);
+        let (id, p) = only(&r.line(overflow()), "events.list");
+        assert_eq!(p["since"], 20);
+        r.line(warn(21));
+        r.line(warn(25));
+        let s = r.reply(id, page(vec![]));
+        assert_eq!(r.texts(), texts([21]));
+        let (id, p) = only(&s, "events.list");
+        assert_eq!(p["since"], 21);
+        let s = r.reply(id, page((22..=25).map(w).collect()));
+        assert_eq!(r.texts(), texts(21..=25));
+        let (id, _) = only(&s, "events.list");
+        let s = r.reply(id, page(vec![]));
+        assert!(!methods(&s).contains(&"events.list".to_string()));
+        assert_eq!(r.texts(), texts(21..=25));
+    }
+
+    #[test]
+    fn reattach_backlog_is_live() {
+        let mut r = Rig::new();
+        r.live_at(10);
+        r.connected();
+        r.gone("eof");
+        r.mono = r.w.deadline();
+        let (id, p) = only(&r.hello("A"), "events.list");
+        assert_eq!(p["since"], 10);
+        let (id, p) = only(&r.reply(id, page(vec![closed_rec(11)])), "events.list");
+        assert_eq!(p["since"], 11);
+        let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+        let id = only(&r.reply(id, json!({"stream_id": 1})), "status.get").0;
+        let s = r.reply(id, closed_with_error(1));
+        assert!(s.outs.iter().any(|o| matches!(o, Out::ConnState(p)
+            if p.conn == ConnState::Off && p.error.as_ref().is_some_and(|e| e.code == ErrorCode::Unreachable))));
+    }
+
+    #[test]
+    fn gap_starts_a_listing() {
+        let mut r = Rig::new();
+        r.live_at(5);
+        let s = r.line(warn(8));
+        assert!(r.texts().is_empty());
+        let (id, p) = only(&s, "events.list");
+        assert_eq!(p["since"], 5);
+        let s = r.reply(id, page(vec![w(6), w(7), w(8)]));
+        assert_eq!(r.texts(), texts([6, 7, 8]));
+        let (id, _) = only(&s, "events.list");
+        assert!(!methods(&r.reply(id, page(vec![]))).contains(&"events.list".to_string()));
+    }
+
+    #[test]
+    fn missed_failure_is_live() {
+        let mut r = Rig::new();
+        r.live_at(10);
+        r.connected();
+        let id = only(&r.line(overflow()), "events.list").0;
+        let id = only(&r.reply(id, page(vec![closed_rec(11)])), "events.list").0;
+        let id = only(&r.reply(id, page(vec![])), "status.get").0;
+        let s = r.reply(id, closed_with_error(1));
+        assert!(s.outs.iter().any(|o| matches!(o, Out::ConnState(p)
+            if p.conn == ConnState::Off && p.error.as_ref().is_some_and(|e| e.code == ErrorCode::Unreachable))));
+    }
+
+    #[test]
+    fn record_without_generation_advances_the_cursor() {
+        let mut r = Rig::new();
+        let id = only(&r.hello("A"), "events.list").0;
+        let (_, p) = only(&r.reply(id, page(vec![json!({"sequence": 7, "type": "path.active"})])), "events.list");
+        assert_eq!(p["since"], 7);
+        assert!(r.texts().is_empty());
+    }
+
+    #[test]
+    fn list_or_subscribe_error_detaches() {
+        let mut r = Rig::new();
+        let id = only(&r.hello("A"), "events.list").0;
+        let s = r.fail(id, 1000, "out of memory");
+        assert!(s.abort);
+        assert_eq!(conn_error(&s).unwrap().code, ErrorCode::ServiceUnavailable);
+
+        let mut r = Rig::new();
+        let id = only(&r.hello("A"), "events.list").0;
+        let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+        let s = r.fail(id, 1000, "out of memory");
+        assert!(s.abort);
+        assert_eq!(conn_error(&s).unwrap().code, ErrorCode::ServiceUnavailable);
+    }
+
+    #[test]
+    fn status_error_keeps_polling() {
+        let mut r = Rig::new();
+        r.live();
+        let id = only(&r.follow(), "status.get").0;
+        let s = r.fail(id, -32603, "internal error");
+        assert!(s.outs.is_empty());
+        assert_eq!(r.w.deadline(), r.mono + 500);
+        only(&r.follow(), "status.get");
+    }
+
+    #[test]
+    fn quit_waits_for_closed() {
+        let mut r = Rig::new();
+        r.live();
+        r.connected();
+        let (tx, rx) = mpsc::channel();
+        let (id, _) = only(&r.msg(Msg::Quit(tx)), "session.disconnect");
+        let (id, _) = only(&r.reply(id, json!({})), "status.get");
+        r.reply(id, status(1, "connected"));
+        assert!(rx.try_recv().is_err());
+        assert!(!r.w.done());
+        let (id, _) = only(&r.follow(), "status.get");
+        r.reply(id, status(1, "closed"));
+        assert!(rx.try_recv().is_ok());
+        assert!(r.w.done());
+        assert!(r.msg(Msg::Connect(json!({}))).write.is_empty());
+    }
+
+    #[test]
+    fn quit_during_adoption_still_disconnects() {
+        let mut r = Rig::new();
+        only(&r.hello("A"), "events.list");
+        let (tx, rx) = mpsc::channel();
+        only(&r.msg(Msg::Quit(tx)), "session.disconnect");
+        assert!(rx.try_recv().is_err());
+
+        let mut r = Rig::new();
+        let id = only(&r.ev(Ev::Opened), "system.hello").0;
+        let (tx, rx) = mpsc::channel();
+        assert!(empty(&r.msg(Msg::Quit(tx))));
+        let s = r.reply(id, json!({"capabilities": ["session"], "instance_id": "A"}));
+        assert!(methods(&s).contains(&"session.disconnect".to_string()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn quit_while_detached_answers_at_once() {
+        let mut r = Rig::new();
+        let (tx, rx) = mpsc::channel();
+        r.msg(Msg::Quit(tx));
+        assert!(rx.try_recv().is_ok());
+        assert!(r.w.done());
+    }
+
+    #[test]
+    fn gone_detaches_with_ipc_lost() {
+        let mut r = Rig::new();
+        r.live();
+        let s = r.gone("eof");
+        assert!(s.abort);
+        let e = conn_error(&s).unwrap();
+        assert_eq!(e.code, ErrorCode::IpcLost);
+        assert_eq!(e.detail.as_deref(), Some("eof"));
+    }
+
+    #[test]
+    fn unreadable_status_is_skipped() {
+        let mut r = Rig::new();
+        r.live();
+        let id = only(&r.follow(), "status.get").0;
+        assert!(r.reply(id, status(1, "hibernating")).outs.is_empty());
+        assert_eq!(r.w.deadline(), r.mono + 500);
+        let id = only(&r.follow(), "status.get").0;
+        r.reply(id, status(1, "connected"));
+        assert_eq!(r.core.conn, ConnState::On);
+    }
+
+    #[test]
+    fn deadline_is_never_stale() {
+        let mut r = Rig::new();
+        // attach
+        assert!(r.follow().open);
+        let id = only(&r.ev(Ev::Opened), "system.hello").0;
+        let id = only(&r.reply(id, json!({"capabilities": ["session"], "instance_id": "A"})), "events.list").0;
+        let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+        let id = only(&r.reply(id, json!({"stream_id": 1})), "status.get").0;
+        r.reply(id, status(0, "closed"));
+        // connect hold: the poll's reply arrives while the Connect waits, so only the watchdog is due
+        let id = only(&r.follow(), "status.get").0;
+        only(&r.msg(Msg::Connect(json!({}))), "session.connect");
+        r.reply(id, status(0, "closed"));
+        assert!(r.follow().abort);
+        assert!(r.follow().open);
+        let id = only(&r.ev(Ev::Opened), "system.hello").0;
+        let id = only(&r.reply(id, json!({"capabilities": ["session"], "instance_id": "A"})), "events.list").0;
+        let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+        let id = only(&r.reply(id, json!({"stream_id": 1})), "status.get").0;
+        r.reply(id, status(1, "connected"));
+        // listing: polls go on while it is outstanding
+        let lid = only(&r.line(overflow()), "events.list").0;
+        let id = only(&r.follow(), "status.get").0;
+        r.reply(id, status(1, "connected"));
+        let id = only(&r.reply(lid, page(vec![])), "status.get").0;
+        r.reply(id, status(1, "connected"));
+        // quit
+        let (tx, rx) = mpsc::channel();
+        let id = only(&r.msg(Msg::Quit(tx)), "session.disconnect").0;
+        let id = only(&r.reply(id, json!({})), "status.get").0;
+        r.reply(id, status(1, "connected"));
+        let id = only(&r.follow(), "status.get").0;
+        r.reply(id, status(1, "closed"));
+        assert!(r.w.done());
+        assert!(rx.try_recv().is_ok());
+    }
 }
