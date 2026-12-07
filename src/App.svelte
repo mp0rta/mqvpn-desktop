@@ -1,6 +1,7 @@
 <script lang="ts">
   import Banner from './components/Banner.svelte';
   import Header from './components/Header.svelte';
+  import LinkPrompt from './components/LinkPrompt.svelte';
   import TabBar from './components/TabBar.svelte';
   import Home from './screens/Home.svelte';
   import Paths from './screens/Paths.svelte';
@@ -36,4 +37,5 @@
     </div>
     <TabBar />
   {/if}
+  <LinkPrompt />
 </div>

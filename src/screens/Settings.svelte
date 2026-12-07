@@ -12,7 +12,7 @@
     splitOf,
     type Split,
   } from '../derive';
-  import { app, nav, rerunSetup, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
+  import { app, nav, pasteLink, rerunSetup, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
   import type { Settings } from '../types';
 
   const s = $derived(app.settings);
@@ -127,6 +127,10 @@
   <div style="display: flex; flex-direction: column; gap: 7px">
     {@render sectionLabel('Server')}
     <div class="card" style="padding: 4px 14px">
+      <!-- enabled while connected: the prompt then answers "Disconnect first" -->
+      <div style="padding: 8px 0; border-bottom: 1px solid var(--sep)">
+        <button class="btn-text" onclick={pasteLink} style="color: var(--accent); font-size: 13px; padding: 0">Paste connection link</button>
+      </div>
       <div style="display: flex; flex-direction: column; gap: 5px; padding: 10px 0; border-bottom: 1px solid var(--sep)">
         <label for="settings-server" style="font-size: 12px; color: var(--t2)">Address</label>
         <input
@@ -167,13 +171,22 @@
           oninput={(e) => setSettings({ authKey: e.currentTarget.value })}
         />
       </div>
-      {@render toggleRow(
-        'Trust self-signed certificate',
-        'Only for test servers you own',
-        s.insecure,
-        () => setSettings({ insecure: !s.insecure }),
-        true,
-      )}
+      {#if s.serverPin}
+        <div style="display: flex; align-items: center; gap: 12px; padding: 11px 0">
+          <div style="flex: 1; font-size: 13px; color: var(--text)">Server key pinned</div>
+          <button class="btn-text" disabled={locked} onclick={() => setSettings({ serverPin: '' })} style="color: var(--accent); font-size: 12px; padding: 0">
+            Remove
+          </button>
+        </div>
+      {:else}
+        {@render toggleRow(
+          'Trust self-signed certificate',
+          'Only for test servers you own',
+          s.insecure,
+          () => setSettings({ insecure: !s.insecure }),
+          true,
+        )}
+      {/if}
     </div>
   </div>
 

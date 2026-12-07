@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  connEffects, dirtyPatch, downPaths, engineBanner, failoverBanner, fieldErrors, fmtClock, gatePatch, pathStatus, RATE_CHART_H, rateChart,
+  connEffects, dirtyPatch, linkPatch, withLink, downPaths, engineBanner, failoverBanner, fieldErrors, fmtClock, gatePatch, pathStatus, RATE_CHART_H, rateChart,
   redundantBanner, redundantPortsOk, reorderCaption, rolePatch, scanReorderPorts, schedulerApplied, schedulerBanner, schedulerLabel,
   settingsLocked, shownRole, SPLIT_PATCH, splitOf, titleDotColor,
 } from './derive.ts';
@@ -184,7 +184,7 @@ const up = (p: Path): Path => ({ ...p, status: 'active', wasActive: true });
 const defaults = (): Settings => ({
   serverAddr: '', tlsServerName: '', authKey: '', insecure: false, killSwitch: true, autoReconnect: true, dnsOn: true, dns: '1.1.1.1',
   scheduler: 'wlb', redundant: false, ipv6: true, traySpeed: true, redundantPorts: '', reorderEnabled: false, reorderProfile: 'cellular_bond',
-  reorderPorts: '443', hybridEnabled: false, hybridTcpMode: 'auto', pmtud: false,
+  reorderPorts: '443', hybridEnabled: false, hybridTcpMode: 'auto', pmtud: false, serverPin: '',
 });
 test('split choice', () => {
   assert.equal(splitOf({ scheduler: 'failover', redundant: false }), 'backup');
@@ -237,4 +237,11 @@ test('no failover banners under Backup', () => {
   const lost: Path = { ...w, status: 'closed' };
   assert.equal(failoverBanner([w, c], [lost, c], false)?.kind, 'warn');
   assert.equal(failoverBanner([w, c], [lost, c], true), undefined);
+});
+test('a link replaces the server part and nothing else', () => {
+  const l = { serverAddr: 'vpn.example.com:443', authKey: 'k', serverPin: 'p' };
+  assert.deepEqual(Object.keys(linkPatch(l)).sort(), ['authKey', 'insecure', 'serverAddr', 'serverPin', 'tlsServerName']);
+  assert.deepEqual(withLink({ ...defaults(), insecure: true, tlsServerName: 'x', killSwitch: false }, l), {
+    ...defaults(), serverAddr: 'vpn.example.com:443', authKey: 'k', serverPin: 'p', insecure: false, tlsServerName: '', killSwitch: false,
+  });
 });

@@ -58,7 +58,13 @@ export interface Settings {
   hybridEnabled: boolean;
   hybridTcpMode: HybridTcpMode;
   pmtud: boolean;
+  serverPin: string;
 }
+
+/** The connection-link dialog. Never holds the key: the parsed link stays in the store. */
+export type LinkPrompt =
+  | { kind: 'confirm'; server: string; pinned: boolean; busy: boolean; error: string | null }
+  | { kind: 'rejected'; message: string };
 
 export interface AppState {
   screen: Screen;
@@ -85,6 +91,7 @@ export interface AppState {
   paths: Path[];
   settings: Settings;
   keyShown: boolean;
+  linkPrompt: LinkPrompt | null;
   advOpen: boolean;
   msgsOpen: boolean;
 }

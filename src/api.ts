@@ -93,6 +93,16 @@ export interface ReconnectPendingEvent {
   attempt: number;
 }
 
+/** parse_link's result; goes only to the settings form (it carries the key). */
+export interface ParsedLink {
+  serverAddr: string;
+  authKey: string;
+  serverPin: string; // '' when the link has no pin
+}
+
+/** parse_link's error (a bare string, not an ApiError). */
+export type LinkReject = 'invalid' | 'unusableKey';
+
 export interface AppSettings {
   serverAddr: string;
   tlsServerName: string; // '' = verify against serverAddr's host
@@ -113,6 +123,7 @@ export interface AppSettings {
   hybridEnabled: boolean;
   hybridTcpMode: HybridTcpMode;
   pmtud: boolean;
+  serverPin: string; // '' = none; from a connection link
   pathRoles: Record<string, PathRole>;
   pathBackup: Record<string, boolean>; // ifname → backup; absent = cellular
 }

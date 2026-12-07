@@ -25,6 +25,8 @@ pub fn run() {
     tauri::Builder::default()
         // first, as the plugin asks: a second start only shows the running app's window and exits
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_window(app)))
+        // the paste button: WebKitGTK refuses navigator.clipboard.readText() (NotAllowedError)
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(session::Backend::start())
         .setup(|app| {
             let h = app.handle().clone();
