@@ -36,8 +36,8 @@ export interface StatsTick {
 
 export type ErrorCode =
   | 'invalid-settings'
-  | 'elevation-denied'
-  | 'spawn-failed'
+  | 'service-unavailable'
+  | 'service-denied'
   | 'unreachable'
   | 'tls-failed'
   | 'auth-failed'
@@ -56,7 +56,17 @@ export interface ConnStateEvent {
   conn: ConnState;
   phase: ConnPhase | null;
   connectedAtMs: number | null;
+  sessionSeq: number;
   error?: ApiError;
+}
+
+export interface RedundantEvent {
+  paused: boolean;
+}
+
+export interface BackendInfoEvent {
+  mqvpnVersion: string | null;
+  ipc: 'cmp' | null;
 }
 
 export interface PathUpdateEvent {
@@ -89,12 +99,11 @@ export interface EngineMessage {
   epochMs: number;
   level: 'info' | 'warn' | 'error';
   text: string;
-  code: 'redundant-paused' | 'redundant-resumed' | null;
   notify: boolean;
 }
 
 export interface SchedulerStatus {
-  requested: Scheduler;
+  requested: string;
   server: string | null; // the server's scheduler name; null = it did not report one
 }
 
@@ -102,10 +111,13 @@ export interface Snapshot {
   conn: ConnState;
   phase: ConnPhase | null;
   connectedAtMs: number | null;
+  sessionSeq: number;
   interfaces: NetInterface[];
   paths: PathSnapshot[];
   settings: AppSettings;
-  backend: { mqvpnVersion: string | null; ipc: 'sidecar-log' | 'control-socket' | null };
+  backend: { mqvpnVersion: string | null; ipc: 'cmp' | null };
   messages: EngineMessage[];
   serverScheduler: SchedulerStatus | null;
+  redundantPaused: boolean;
+  error: ApiError | null;
 }

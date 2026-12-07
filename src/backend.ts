@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   ApiError,
   AppSettings,
+  BackendInfoEvent,
   ConnStateEvent,
   EngineMessage,
   IfKind,
@@ -11,6 +12,7 @@ import type {
   PathSnapshot,
   PathUpdateEvent,
   ReconnectPendingEvent,
+  RedundantEvent,
   SchedulerStatus,
   Snapshot,
   StatsTick,
@@ -26,10 +28,12 @@ export type BackendEvent =
   | { type: 'reconnect-pending'; payload: ReconnectPendingEvent }
   | { type: 'backend-error'; payload: ApiError }
   | { type: 'engine-message'; payload: EngineMessage }
-  | { type: 'server-scheduler'; payload: SchedulerStatus };
+  | { type: 'server-scheduler'; payload: SchedulerStatus }
+  | { type: 'redundant'; payload: RedundantEvent }
+  | { type: 'backend-info'; payload: BackendInfoEvent };
 
 const EVENTS: BackendEvent['type'][] = [
-  'conn-state', 'path-update', 'stats-tick', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler',
+  'conn-state', 'path-update', 'stats-tick', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler', 'redundant', 'backend-info',
 ];
 
 /** §1.2 startup: subscribe, buffer, snapshot, replay, then live. Resolves to the unlisten-all fn. */
