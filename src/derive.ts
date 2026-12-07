@@ -91,12 +91,16 @@ const port = (t: string): number | null => {
 /** Lenient, as mobile's `ReorderPlan.kt`: `valid` = distinct ports in order, `invalid` = the bad tokens. */
 export function scanReorderPorts(text: string): { valid: number[]; invalid: string[] } {
   const valid: number[] = [];
+  const seen = new Set<number>();
   const invalid: string[] = [];
   for (const tok of text.split(',')) {
     const p = port(tok);
     if (p === null) {
       if (trim(tok)) invalid.push(trim(tok));
-    } else if (!valid.includes(p)) valid.push(p);
+    } else if (!seen.has(p)) {
+      seen.add(p);
+      valid.push(p);
+    }
   }
   return { valid, invalid };
 }
