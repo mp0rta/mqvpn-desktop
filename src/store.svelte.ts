@@ -492,7 +492,6 @@ function applyEvent(e: BackendEvent) {
       return;
     }
     case 'reorder-stats':
-      if (app.conn !== 'on') return; // a reply already on its way when the session left `on`
       app.reorder = { hist: pushReorder(app.reorder.hist, e.payload), last: e.payload };
       return;
     case 'reconnect-pending':

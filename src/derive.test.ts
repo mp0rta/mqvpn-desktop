@@ -218,6 +218,18 @@ test('port fields', () => {
   assert.equal(reorderCaption({ ...defaults(), reorderPorts: ' 443,4500 ' }),
     'Re-order packets that arrive mixed-up across connections (UDP ports 443,4500)');
 });
+// the same table as `redundant_ports_shared_vectors` in src-tauri/src/settings.rs: keep both in step
+test('redundant ports shared vectors', () => {
+  const n = (k: number) => Array.from({ length: k }, (_, i) => String(i + 1)).join(',');
+  const pad = (len: number) => [...Array(15).fill('1'), '1'.padStart(len - 30, '0')].join(',');
+  const cases: [string, boolean][] = [
+    ['', true], [' 4200, 9000,4200 ', true], ['+443', true], ['0443', true],
+    ['4200,', false], ['0', false], ['65536', false], ['abc', false], ['4200;9000', false],
+    [n(16), true], [n(17), false], [Array(16).fill('443').join(','), true], [pad(254), true], [pad(255), false],
+  ];
+  assert.deepEqual([pad(254).length, pad(255).length], [254, 255]);
+  for (const [text, ok] of cases) assert.equal(redundantPortsOk(text), ok, JSON.stringify(text));
+});
 test('a field is held back only by an error in its own group', () => {
   const patch = { insecure: false, reorderPorts: '', ...SPLIT_PATCH.backup };
   assert.deepEqual(gatePatch(patch, { reorderPorts: 'x' }),

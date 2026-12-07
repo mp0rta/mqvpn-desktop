@@ -470,7 +470,8 @@ impl Worker {
             (Kind::Disconnect, _) => self.poll(mono, s),
             // known limit: an error reply is not retried; `shutdown` gives up after 4 s
             (Kind::QuitDisconnect, _) => self.status(true, mono, s),
-            (Kind::Reorder, Ok(r)) => s.outs.push(Out::Reorder(engine::reorder_stats(&r, now))),
+            // a reply that lands after the session left `on` is dropped (§5: `reorder-stats` only in `on`)
+            (Kind::Reorder, Ok(r)) => if core.conn == ConnState::On { s.outs.push(Out::Reorder(engine::reorder_stats(&r, now))) },
             // no error shown; any code but -32601 (1000 `unavailable` between sessions) leaves the next one due
             (Kind::Reorder, Err(e)) => self.a.no_reorder |= e.code == -32601,
         }
@@ -1286,6 +1287,16 @@ mod tests {
         assert_eq!(s.outs, vec![Out::Reorder(ReorderStats {
             epoch_ms: 1_800_000_000_000 + r.mono as i64, delivered: 5, gap: 3, gap_filled: 2, gap_timeout: 1, residence_buckets: None,
         })]);
+    }
+
+    #[test]
+    fn reorder_reply_after_the_session_ended_is_dropped() {
+        let mut r = reorder_rig();
+        let id = poll_once(&mut r, status(1, "connected")).unwrap();
+        assert_eq!(poll_once(&mut r, status(1, "closed")), None);
+        assert_ne!(r.core.conn, ConnState::On);
+        let s = r.reply(id, json!({"delivered": 5}));
+        assert!(!s.outs.iter().any(|o| matches!(o, Out::Reorder(_))), "{:?}", s.outs);
     }
 
     #[test]
