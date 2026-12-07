@@ -67,6 +67,7 @@ rev2 → rev3 (review round 2):
 - §7.1: runtime-role vs config-role precedence defined (runtime wins for the
   slot's lifetime; config seeds the initial role).
 - §11 Phase A: log-line grammar single-homed in `gui-backend-api.md` §9.1
+  (that section is gone since rev11: the backend no longer parses the log)
   (it gains a fourth line — the platform's per-path status line); concrete
   strings get pasted into the upstream issue when filed.
 - §4 stale-docs aside shortened to a reference.
@@ -496,7 +497,7 @@ Command namespaces stay disjoint where semantics differ (`get_state` vs
 
 | Phase | Upstream scope |
 |---|---|
-| A | Nothing upstream except a **stability declaration** for the client stderr log lines mqvpn-desktop parses meanwhile — the four line formats enumerated in `gui-backend-api.md` §9.1 (state transition, per-path status, reconnect schedule, tunnel closed), pasted verbatim into the upstream issue when filed — plus one line **extension**: the per-path status line carries the interface name (`path <handle> (<iface>) -> <status_label>`), because the handle alone cannot be joined to an interface after mid-session path recovery (handles are monotonic, never reused). `<iface>` is `?` when unknown; status labels are lowercase on every platform (Windows used to print uppercase). **Merged upstream as mqvpn #411** (on `main` after v0.18.0); the desktop build pins that commit. |
+| A | Nothing upstream except a **stability declaration** for the client stderr log lines mqvpn-desktop parses meanwhile — the four line formats enumerated in `gui-backend-api.md` §9.1 up to rev10 (removed in rev11 with the sidecar; state transition, per-path status, reconnect schedule, tunnel closed), pasted verbatim into the upstream issue when filed — plus one line **extension**: the per-path status line carries the interface name (`path <handle> (<iface>) -> <status_label>`), because the handle alone cannot be joined to an interface after mid-session path recovery (handles are monotonic, never reused). `<iface>` is `?` when unknown; status labels are lowercase on every platform (Windows used to print uppercase). **Merged upstream as mqvpn #411** (on `main` after v0.18.0); the desktop build pins that commit. |
 | B | `[Control]` client-mode listener (`unix:` scheme + parser change §3.2); commands §5.1–5.5; capability `client_control_v1`. Linux first; Windows named pipe next. Core: only §7.4 getters. |
 | C | §5.6 `set_path_role` + §7.1 core API + §7.2/§7.3 config keys; capability `set_path_role`. |
 | D | Daemon mode: process outlives sessions; adds `connect` (capability `session_control`) and `watch` (§6, capability `watch`). |
