@@ -3,13 +3,13 @@
   import { fmtEl, fmtMB, fmtMbps, RATE_CHART_H, RATE_CHART_W, rateChart, type RateChart } from '../derive';
   import { statsEmptyIcon } from '../icons';
   import { reorderBars, waitBars } from '../reorder';
-  import { app, nav } from '../store.svelte';
+  import { app, nav, savedSettings } from '../store.svelte';
 
   const isOn = $derived(app.conn === 'on');
   const dl = $derived(rateChart(app, 'dl'));
   const ul = $derived(rateChart(app, 'ul'));
   // charts take the last event's time as now: a new event (1 Hz) is what moves them (mobile StatsScreen.kt)
-  const reorderLast = $derived(isOn && app.settings.reorderEnabled ? app.reorder.last : null);
+  const reorderLast = $derived(isOn && savedSettings().reorderEnabled ? app.reorder.last : null);
   const rec = $derived(reorderLast && reorderBars(app.reorder.hist.samples, reorderLast.epochMs, RATE_CHART_W, RATE_CHART_H));
   const wait = $derived(reorderLast && waitBars(app.reorder.hist.samples, reorderLast.epochMs, RATE_CHART_W, RATE_CHART_H));
   const STACK_W = (RATE_CHART_W / 30) * 0.6;

@@ -12,7 +12,7 @@
     splitOf,
     type Split,
   } from '../derive';
-  import { app, nav, pasteLink, rerunSetup, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
+  import { app, nav, pasteLink, rerunSetup, savedSettings, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
   import type { Settings } from '../types';
 
   const s = $derived(app.settings);
@@ -59,7 +59,7 @@
   </div>
 {/snippet}
 
-{#snippet radio(selected: boolean, patch: Partial<Settings>, label: string, dim: string)}
+{#snippet radio(selected: boolean, running: boolean, patch: Partial<Settings>, label: string, dim: string)}
   <div>
     <button
       class="btn-text"
@@ -81,7 +81,7 @@
       >
     </button>
     <!-- outside the button: stays at full strength while the controls are locked -->
-    {#if selected && applied !== null && !errors.redundantPorts}
+    {#if running && applied !== null}
       <div style="font-size: 11px; margin: 1px 0 0 26px" style:color={applied ? 'var(--t2)' : 'var(--orange)'}>
         {applied ? '✓ applied by the server' : 'not applied by the server'}
       </div>
@@ -232,7 +232,7 @@
         <div style="display: flex; flex-direction: column; gap: 8px; padding: 11px 0; border-bottom: 1px solid var(--sep)">
           <div style="font-size: 13px; color: var(--text)">How traffic is split</div>
           {#each SPLITS as [k, label, dim] (k)}
-            {@render radio(split === k, SPLIT_PATCH[k], label, dim)}
+            {@render radio(split === k, splitOf(savedSettings()) === k, SPLIT_PATCH[k], label, dim)}
             {#if split === k && k === 'redundant'}
               <div style="margin-left: 26px">
                 {@render portField(

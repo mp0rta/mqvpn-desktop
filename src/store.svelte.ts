@@ -292,7 +292,8 @@ export function setShownRole(id: string, want: ShownRole, backup = backupMode(ap
 
 // What the backend last confirmed. Not the save_settings reply: it omits authKey, and the form may have
 // moved on since the request. Unsaved edits are always dirtyPatch(app.settings, saved).
-let saved: Settings = { ...persisted.settings };
+let saved = $state<Settings>({ ...persisted.settings });
+export const savedSettings = (): Settings => saved;
 let saving: Promise<boolean> = Promise.resolve(true);
 
 /** Saves every unsaved edit not held back by an error in its own group; false = a save failed (not retried by itself). */
@@ -317,6 +318,7 @@ function sync(): Promise<boolean> {
 export function setSettings(patch: Partial<Settings>) {
   app.settings = { ...app.settings, ...patch };
   if (REAL) sync();
+  else saved = app.settings; // mock mode has no backend: every edit counts as saved
 }
 
 export const canConnect = (): boolean => !Object.keys(fieldErrors(app.settings)).length;
