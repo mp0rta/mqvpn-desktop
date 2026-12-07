@@ -92,8 +92,16 @@
 {#snippet portField(id: string, value: string, oninput: (v: string) => void, helper: string, error: string | undefined)}
   <div style="display: flex; flex-direction: column; gap: 5px">
     <label for={id} style="font-size: 12px; color: var(--t2)">UDP ports</label>
-    <input {id} class="input-fill" disabled={locked} {value} oninput={(e) => oninput(e.currentTarget.value)} />
-    <div style="font-size: 11px; line-height: 1.4" style:color={error ? 'var(--red)' : 'var(--t2)'}>{error ?? helper}</div>
+    <input
+      {id}
+      class="input-fill"
+      disabled={locked}
+      {value}
+      aria-invalid={!!error}
+      aria-describedby="{id}-note"
+      oninput={(e) => oninput(e.currentTarget.value)}
+    />
+    <div id="{id}-note" style="font-size: 11px; line-height: 1.4" style:color={error ? 'var(--red)' : 'var(--t2)'}>{error ?? helper}</div>
   </div>
 {/snippet}
 
