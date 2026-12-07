@@ -1,10 +1,21 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev8)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev9)
 
 Status: **draft for review** · Target: M2 (sidecar integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
 (the upstream mqvpn client-mode control IPC this backend consumes from Phase B).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev8 → rev9 (tray, 2026-12-04):
+- `AppSettings.traySpeed: boolean` (default `true`): the tray shows ↓↑ Mbps
+  beside its icon. Read by the backend's tray only; not in the mqvpn config
+  (§8). Unlike the connection settings, the GUI lets it change while
+  connected.
+- `PathSnapshot.wasActive`: the backend owns the "carried traffic this
+  session" fact (the degraded rule, window dot and tray alike); the GUI no
+  longer derives it from the event history it happened to see.
+- §3.1: an interface that vanishes mid-session while mqvpn still reports
+  its path stays in `interfaces` with `up: false` (USB adapter unplug).
 
 rev7 → rev8 (mqvpn v0.18.0, 2026-10-20):
 - **Grounding**: the pin is mqvpn `main` after v0.18.0 with the interface
@@ -222,6 +233,8 @@ export interface PathSnapshot {
   ifname: string;
   role: PathRole;            // desired role (backend-owned, persisted)
   status: PathStatus | null; // null when not connected (no mqvpn path exists)
+  wasActive: boolean;        // reported active since its status appeared this session;
+                             // false when status is null. Drives the degraded rule (§10)
 }
 
 export interface StatsTick {
@@ -248,6 +261,7 @@ export interface AppSettings {
   redundant: boolean;        // duplicate upload UDP on every path (default false)
   ipv6: boolean;             // [GAP-1] → companion §7.3
   pathRoles: Record<string, PathRole>; // ifname → role
+  traySpeed: boolean;        // ↓↑ Mbps beside the tray icon (default true)
 }
 
 /** One mqvpn stderr warning/error (or redundant-mode notice). */
@@ -289,6 +303,13 @@ export interface Snapshot {
 backend always sets the interface name in the mqvpn config `paths` entries it
 generates, so GUI-managed sessions never see the empty path name that
 `mqvpn_path_desc_t.iface` permits in the general case.
+
+`interfaces` is the OS list, plus one entry per interface that has vanished
+from it (a USB adapter pulled) while mqvpn still reports a path on it, shown
+with `up: false` and its last-known kind and names. mqvpn closes such a path
+(`RTM_DELLINK` → platform drop → `closed`); keeping the row lets the degraded
+rule, the failover banner and the tray see the loss. It disappears when the
+interface returns, mqvpn drops the path, or the session ends.
 
 ## 4. Commands (frontend → backend)
 
@@ -445,6 +466,7 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | — (follows `redundant`) | — | `cc: "bbr"` when `redundant`, else `"bbr2"` (mqvpn's default) — mqvpn recommends `bbr` with redundant mode: `bbr2` slows a path after random losses, which can leave it too slow for its full copy. Covers what the client sends; the server keeps its own for downloads. |
 | `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
 | — | — | `tun_name: "mqvpn0"`, `log_level: "info"` (fixed; the GUI reads the TUN counters by name and parses `[INF]` lines, §9.1) |
+| `traySpeed` | `true` | — (the backend's tray reads it; changeable while connected) |
 | `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
 
 \* The mock's demo default is `true`; the shipped default is `false`
@@ -566,7 +588,7 @@ active.
 
 | Mock element (design README) | API source |
 |---|---|
-| Title-bar status dot | `conn-state.conn` (+ degraded: while `on`, a `use` path that was `active` earlier this session and is no longer active — interface down or status not `active` — from `path-update`; a path that never became active does not count) |
+| Title-bar status dot (and tray icon) | `conn-state.conn` (+ degraded: while `on`, a `use` path with `wasActive` that is no longer active — interface down or status not `active` — from `path-update`; a path that never became active does not count) |
 | Tray icon + Connect/Disconnect menu (M3) | same sources as title dot; menu → `connect`/`disconnect` |
 | Home connect button / status title | `conn-state` |
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |

@@ -6,7 +6,7 @@ import type { NetInterface, PathSnapshot } from './api.ts';
 const nif = (over: Partial<NetInterface> = {}): NetInterface => ({
   ifname: 'enp4s0', kind: 'ethernet', displayName: 'Ethernet', networkName: null, up: true, ...over,
 });
-const ps = (over: Partial<PathSnapshot> = {}): PathSnapshot => ({ ifname: 'enp4s0', role: 'use', status: null, ...over });
+const ps = (over: Partial<PathSnapshot> = {}): PathSnapshot => ({ ifname: 'enp4s0', role: 'use', status: null, wasActive: false, ...over });
 
 test('down interface is unavailable with "No cable"', () => {
   const [p] = toPaths([nif({ up: false })], [ps()], []);
@@ -27,16 +27,10 @@ test('up interface without a network name shows a dash; kinds map', () => {
   assert.deepEqual([b.kind, b.net], ['wifi', 'HomeNet']);
   assert.deepEqual([c.kind, c.role], ['cell', 'off']);
 });
-test('active sets wasActive, which survives a later non-active status', () => {
-  const [p1] = toPaths([nif()], [ps({ status: 'active' })], []);
+test('wasActive comes from the backend, not from earlier paths', () => {
+  const [p1] = toPaths([nif()], [ps({ status: 'closed', wasActive: true })], []);
   assert.equal(p1.wasActive, true);
-  const [p2] = toPaths([nif()], [ps({ status: 'closed' })], [p1]);
-  assert.equal(p2.wasActive, true);
-});
-test('null status resets wasActive', () => {
-  const [p1] = toPaths([nif()], [ps({ status: 'active' })], []);
-  const [p2] = toPaths([nif()], [ps({ status: null })], [p1]);
-  assert.equal(p2.wasActive, false);
+  assert.equal(toPaths([nif()], [ps({ status: 'closed' })], [p1])[0].wasActive, false);
 });
 test('rate is carried from prev by id', () => {
   const [prev] = toPaths([nif()], [ps({ status: 'active' })], []);

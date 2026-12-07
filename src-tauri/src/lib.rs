@@ -7,6 +7,7 @@ mod model;
 mod netif;
 mod session;
 mod settings;
+mod tray;
 
 use tauri::Manager;
 
@@ -16,8 +17,23 @@ pub fn run() {
         .manage(session::Backend::start())
         .setup(|app| {
             let h = app.handle().clone();
+            // No tray (e.g. no AppIndicator library, whose loader panics) must not cost the VPN window.
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tray::Tray::new(&h))) {
+                Ok(Ok(tray)) => { let h2 = h.clone(); std::thread::spawn(move || tray.run(h2)); }
+                Ok(Err(e)) => eprintln!("tray unavailable: {e}"),
+                Err(_) => eprintln!("tray unavailable: panicked"),
+            }
             std::thread::spawn(move || session::tick(h));
             Ok(())
+        })
+        // With a visible tray, closing the window keeps mqvpn (and the tunnel) running; Quit is in
+        // its menu. Without one, close quits as usual so the app is never left running unreachable.
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if w.app_handle().tray_by_id("main").is_none() || !tray::host_present() { return; }
+                api.prevent_close();
+                let _ = w.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             session::get_snapshot,
