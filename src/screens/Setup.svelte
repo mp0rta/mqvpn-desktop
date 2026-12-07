@@ -89,7 +89,7 @@
             Only for test servers you own. Turn off once your server has a real certificate.
           </div>
         </div>
-        <Toggle on={s.insecure} onclick={() => setSettings({ insecure: !s.insecure })} />
+        <Toggle on={s.insecure} onclick={() => setSettings({ insecure: !s.insecure })} label="Trust self-signed certificate" />
       </div>
     </div>
     <div style="display: flex; gap: 10px">
