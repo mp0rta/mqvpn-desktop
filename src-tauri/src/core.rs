@@ -204,6 +204,7 @@ impl Core {
         self.attempt = 0;
         self.server_scheduler = None;
         self.meter.reset();
+        self.stats = None;
     }
 
     /// The session rule: None = a past session, ignore the call; Some(true) = switched to a new one.
@@ -278,7 +279,11 @@ impl Core {
         }
 
         outs.extend(backend_error.map(Out::BackendError));
-        if self.conn != ConnState::On { self.stats = None; }
+        // also here, not only at a sample: an outage shorter than the sample interval must not be averaged over
+        if self.conn != ConnState::On {
+            self.stats = None;
+            self.meter.reset();
+        }
         outs
     }
 
@@ -290,8 +295,10 @@ impl Core {
             self.stats = None;
             return vec![];
         }
-        self.stats = self.meter.sample(now_ms, &view.sample);
-        self.stats.clone().map(Out::Stats).into_iter().collect()
+        // None (first sample, or the clock did not advance) keeps what is shown
+        let Some(t) = self.meter.sample(now_ms, &view.sample) else { return vec![] };
+        self.stats = Some(t.clone());
+        vec![Out::Stats(t)]
     }
 
     pub fn link(&mut self, l: Result<Link, ApiError>) -> Vec<Out> {
@@ -672,6 +679,24 @@ mod tests {
         c.apply(&v(2, Connecting), 0);
         c.apply(&v(2, Connected), 0);
         assert_eq!(c.stats_tick(&v(2, Connected), 5_000), vec![]);
+    }
+    #[test] fn outage_between_two_samples_restarts_the_rates() {
+        let mut c = core();
+        c.apply(&v(1, Connected), 0);
+        c.stats_tick(&v(1, Connected), 1_000);
+        assert!(c.stats_tick(&v(1, Connected), 1_500).len() == 1);
+        c.apply(&v(1, Reconnecting), 1_600);
+        assert!(c.stats.is_none());
+        c.apply(&v(1, Connected), 1_900);
+        assert_eq!(c.stats_tick(&v(1, Connected), 2_000), vec![], "the first sample after the outage only restarts the meter");
+    }
+    #[test] fn a_sample_with_no_time_passed_keeps_the_shown_stats() {
+        let mut c = core();
+        c.apply(&v(1, Connected), 0);
+        c.stats_tick(&v(1, Connected), 1_000);
+        c.stats_tick(&v(1, Connected), 1_500);
+        assert_eq!(c.stats_tick(&v(1, Connected), 1_500), vec![]);
+        assert!(c.stats.is_some());
     }
     #[test] fn check_connect_requires_server_and_key() {
         let mut c = core();

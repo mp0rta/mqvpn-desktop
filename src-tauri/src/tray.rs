@@ -1,6 +1,7 @@
 // Tray icon: state colour, ↓↑ title, hover text and menu (handoff README "Tray").
 use crate::model::*;
 use crate::session::{self, Backend};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use tauri::image::Image;
@@ -167,9 +168,17 @@ fn on_menu(app: &AppHandle, e: MenuEvent) {
     let h = app.clone();
     match e.id().as_ref() {
         "connect" => { std::thread::spawn(move || {
-            if session::connect(h.clone(), h.state()).is_err() { show_window(&h); } // e.g. setup not done
+            let b = h.state::<Backend>();
+            b.tray_connect.store(true, Ordering::Relaxed);
+            if session::connect(h.clone(), h.state()).is_err() { // e.g. setup not done
+                b.tray_connect.store(false, Ordering::Relaxed);
+                show_window(&h);
+            }
         }); }
-        "stop" => { std::thread::spawn(move || { let _ = session::disconnect(h.state()); }); }
+        "stop" => { std::thread::spawn(move || {
+            h.state::<Backend>().tray_connect.store(false, Ordering::Relaxed);
+            let _ = session::disconnect(h.state());
+        }); }
         "open" => show_window(app),
         "quit" => app.exit(0),
         _ => {}

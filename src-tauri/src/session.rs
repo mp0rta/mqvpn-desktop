@@ -5,10 +5,11 @@ use crate::model::*;
 use crate::service::{self, Transport};
 use crate::{netif, settings};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,6 +24,8 @@ pub struct Backend {
     rx: Mutex<Option<Receiver<Msg>>>,
     tray_tx: SyncSender<()>,
     tray_rx: Mutex<Option<Receiver<()>>>,
+    /// A tray Connect awaits its outcome: the tray cannot show a failure, so one raises the window.
+    pub tray_connect: AtomicBool,
 }
 
 impl Backend {
@@ -33,7 +36,7 @@ impl Backend {
         let (tray_tx, tray_rx) = mpsc::sync_channel(1);
         Self {
             core: Mutex::new(core), settings_file, tx, rx: Mutex::new(Some(rx)),
-            tray_tx, tray_rx: Mutex::new(Some(tray_rx)),
+            tray_tx, tray_rx: Mutex::new(Some(tray_rx)), tray_connect: AtomicBool::new(false),
         }
     }
 
@@ -62,7 +65,11 @@ impl Backend {
 /// Must be called while holding the core lock: that is what makes delivery order = emission order (§1.2).
 pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
     // full means a wake is already pending; the tray reads Core afresh anyway
-    if !outs.is_empty() { let _ = app.state::<Backend>().tray_tx.try_send(()); }
+    let b = app.state::<Backend>();
+    if !outs.is_empty() { let _ = b.tray_tx.try_send(()); }
+    if let Some(failed) = connect_outcome(&outs) {
+        if b.tray_connect.swap(false, Ordering::Relaxed) && failed { crate::tray::show_window(app); }
+    }
     for o in outs {
         let name = o.event_name();
         // Emit errors (e.g. window already gone at quit) leave nothing useful to do.
@@ -78,6 +85,13 @@ pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
             Out::BackendInfo(p) => app.emit(name, p),
         };
     }
+}
+
+/// Some(failed) when these events end a connect attempt: an error, or `on`.
+fn connect_outcome(outs: &[Out]) -> Option<bool> {
+    let failed = outs.iter().any(|o| matches!(o, Out::BackendError(_)) || matches!(o, Out::ConnState(p) if p.error.is_some()));
+    let on = outs.iter().any(|o| matches!(o, Out::ConnState(p) if p.conn == ConnState::On));
+    (failed || on).then_some(failed)
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -231,7 +245,9 @@ pub fn save_settings(app: AppHandle, b: State<'_, Backend>, patch: serde_json::V
 
 // ---- The worker: the whole management link as a pure step function (spec D2, D3, D6). ----
 
-const WATCHDOG_MS: u64 = 15_000;
+/// Above the longest name resolution a session start can block the service for (glibc: 5 s x 2
+/// tries x 3 servers); a request older than this means the service hangs.
+const WATCHDOG_MS: u64 = 60_000;
 
 pub enum Msg {
     /// From the reader thread of attach N; `Gone` carries the error text.
@@ -257,13 +273,13 @@ enum Attach { Detached { at: u64 }, HelloSent, Ready }
 /// Everything a detach clears.
 #[derive(Default)]
 struct PerAttach {
-    pending: HashMap<u64, Kind>,
+    /// With the time each was written; ids rise, so the first is the oldest.
+    pending: BTreeMap<u64, (Kind, u64)>,
     dirty: bool,
     listing: bool,
     subscribed: bool,
     /// Notifications not yet handed to `Core`, by sequence; all above the cursor.
     buffer: BTreeMap<u64, Event>,
-    quiet_since: u64,
     /// The listing started at cursor 0: its backlog before the subscription is old, not missed.
     old_backlog: bool,
 }
@@ -301,7 +317,7 @@ impl Worker {
     pub fn deadline(&self) -> u64 {
         if let Attach::Detached { at } = self.attach { return at; }
         let poll = if self.quit_status_due() || self.can_poll() { self.next_poll } else { u64::MAX };
-        let watchdog = if self.a.pending.is_empty() { u64::MAX } else { self.a.quiet_since + WATCHDOG_MS };
+        let watchdog = self.oldest().map_or(u64::MAX, |at| at + WATCHDOG_MS);
         poll.min(watchdog)
     }
 
@@ -318,7 +334,6 @@ impl Worker {
             Ev::OpenFailed(e) if detached => self.detach(core, e, mono_ms, &mut s),
             Ev::Opened | Ev::OpenFailed(_) => {}
             Ev::Msg(Msg::Line(n, line)) if !detached && n == self.attach_no => {
-                self.a.quiet_since = mono_ms;
                 self.line(core, &line, mono_ms, now_ms, &mut s);
             }
             Ev::Msg(Msg::Gone(n, text)) if !detached && n == self.attach_no => {
@@ -355,7 +370,11 @@ impl Worker {
                 self.quitting = true;
                 self.quit_tx = Some(tx);
                 match self.attach {
-                    Attach::Detached { .. } => self.answer_quit(),
+                    // a session may be up, or a Connect written just before the link broke: attach to end it
+                    Attach::Detached { .. } => {
+                        self.attach = Attach::Detached { at: mono_ms };
+                        s.open = true;
+                    }
                     Attach::HelloSent => {} // continues as ready once the hello is accepted
                     Attach::Ready => self.write(Kind::QuitDisconnect, "session.disconnect", None, mono_ms, &mut s),
                 }
@@ -367,8 +386,8 @@ impl Worker {
     fn tick(&mut self, core: &mut Core, mono: u64, s: &mut Step) {
         match self.attach {
             Attach::Detached { at } => s.open = mono >= at,
-            _ if !self.a.pending.is_empty() && mono.saturating_sub(self.a.quiet_since) >= WATCHDOG_MS => {
-                let e = ApiError::new(ErrorCode::IpcLost, Some("the service sent nothing for 15 s".into()));
+            _ if self.oldest().is_some_and(|at| mono.saturating_sub(at) >= WATCHDOG_MS) => {
+                let e = ApiError::new(ErrorCode::IpcLost, Some("the service left a request unanswered for 60 s".into()));
                 self.detach(core, e, mono, s);
             }
             _ if mono < self.next_poll => {}
@@ -381,7 +400,7 @@ impl Worker {
     fn line(&mut self, core: &mut Core, line: &str, mono: u64, now: i64, s: &mut Step) {
         match cmp::classify(line) {
             Line::Reply { id, result } => {
-                if let Some(kind) = self.a.pending.remove(&id) { self.reply(core, kind, result, mono, now, s); }
+                if let Some((kind, _)) = self.a.pending.remove(&id) { self.reply(core, kind, result, mono, now, s); }
             }
             // the subscribe reply precedes every notification of its stream (CMP §8.5)
             Line::Notify { method, params } if self.a.subscribed => match method.as_str() {
@@ -420,7 +439,11 @@ impl Worker {
             }
             (Kind::Connect, r) => {
                 match r {
-                    Ok(r) => if let Some(g) = engine::generation_of(&r) { s.outs.extend(core.connect_accepted(g)); },
+                    Ok(r) => if let Some(g) = engine::generation_of(&r) {
+                        // this session's records are news even in a first backlog; `Core` drops older ones
+                        self.a.old_backlog = false;
+                        s.outs.extend(core.connect_accepted(g));
+                    },
                     Err(e) => s.outs.extend(engine::rpc_error(&e).map(Out::BackendError)),
                 }
                 self.poll(mono, s);
@@ -493,16 +516,18 @@ impl Worker {
         self.cursor = e.sequence;
     }
 
-    fn status_in_flight(&self) -> bool { self.a.pending.values().any(|k| matches!(k, Kind::Status { .. })) }
+    fn oldest(&self) -> Option<u64> { self.a.pending.values().next().map(|p| p.1) }
+
+    fn status_in_flight(&self) -> bool { self.a.pending.values().any(|(k, _)| matches!(k, Kind::Status { .. })) }
 
     fn can_poll(&self) -> bool {
-        self.a.subscribed && !self.status_in_flight() && !self.a.pending.values().any(|k| matches!(k, Kind::Connect))
+        self.a.subscribed && !self.status_in_flight() && !self.a.pending.values().any(|(k, _)| matches!(k, Kind::Connect))
     }
 
     /// Ready, quitting, the disconnect answered and no `quit` status in flight.
     fn quit_status_due(&self) -> bool {
         matches!(self.attach, Attach::Ready) && self.quit_tx.is_some()
-            && !self.a.pending.values().any(|k| matches!(k, Kind::QuitDisconnect | Kind::Status { quit: true, .. }))
+            && !self.a.pending.values().any(|(k, _)| matches!(k, Kind::QuitDisconnect | Kind::Status { quit: true, .. }))
     }
 
     fn poll(&mut self, mono: u64, s: &mut Step) {
@@ -522,9 +547,8 @@ impl Worker {
     }
 
     fn write(&mut self, kind: Kind, method: &str, params: Option<Value>, mono: u64, s: &mut Step) {
-        if self.a.pending.is_empty() { self.a.quiet_since = mono; }
         self.next_id += 1;
-        self.a.pending.insert(self.next_id, kind);
+        self.a.pending.insert(self.next_id, (kind, mono));
         s.write.push(cmp::request(self.next_id, method, params));
     }
 
@@ -645,7 +669,7 @@ mod tests {
         assert!(r.ev(Ev::Tick).open);
         let s = r.ev(Ev::Opened);
         let (id, _) = only(&s, "system.hello");
-        assert_eq!(r.w.deadline(), r.mono + 15_000);
+        assert_eq!(r.w.deadline(), r.mono + WATCHDOG_MS);
         let s = r.reply(id, json!({"endpoint_version": "0.22.0", "capabilities": ["session"], "instance_id": "A"}));
         let (id, p) = only(&s, "events.list");
         assert_eq!(p, json!({"since": 0, "limit": 100}));
@@ -734,7 +758,7 @@ mod tests {
         let cfg = json!({"server": "vpn.example.org:443"});
         let (id, p) = only(&r.msg(Msg::Connect(cfg.clone())), "session.connect");
         assert_eq!(p["config"], cfg);
-        assert_eq!(r.w.deadline(), r.mono + 15_000);
+        assert_eq!(r.w.deadline(), r.mono + WATCHDOG_MS);
         r.mono += 500;
         assert!(r.ev(Ev::Tick).write.is_empty());
         assert!(r.line(warn(1)).write.is_empty());
@@ -816,14 +840,14 @@ mod tests {
     }
 
     #[test]
-    fn watchdog_aborts_after_15s() {
+    fn watchdog_aborts_an_old_request() {
         let mut r = Rig::new();
         r.live();
         only(&r.follow(), "status.get");
         let t0 = r.mono;
-        r.mono = t0 + 14_999;
+        r.mono = t0 + WATCHDOG_MS - 1;
         assert!(empty(&r.ev(Ev::Tick)));
-        r.mono = t0 + 15_000;
+        r.mono = t0 + WATCHDOG_MS;
         let s = r.ev(Ev::Tick);
         assert!(s.abort);
         assert_eq!(r.core.conn, ConnState::Error);
@@ -838,11 +862,10 @@ mod tests {
         only(&r.follow(), "status.get");
         let t0 = r.mono;
         r.mono = t0 + 10_000;
+        // other lines do not make the unanswered request younger
         r.line(warn(1));
-        assert_eq!(r.w.deadline(), t0 + 25_000);
-        r.mono = t0 + 24_999;
-        assert!(!r.ev(Ev::Tick).abort);
-        r.mono = t0 + 25_000;
+        assert_eq!(r.w.deadline(), t0 + WATCHDOG_MS);
+        r.mono = t0 + WATCHDOG_MS;
         assert!(r.ev(Ev::Tick).abort);
     }
 
@@ -1021,12 +1044,48 @@ mod tests {
     }
 
     #[test]
-    fn quit_while_detached_answers_at_once() {
+    fn quit_while_detached_attaches_to_disconnect() {
+        let mut r = Rig::new();
+        assert!(r.ev(Ev::Tick).open);
+        r.ev(Ev::OpenFailed(unavailable()));
+        let (tx, rx) = mpsc::channel();
+        assert!(r.msg(Msg::Quit(tx)).open, "does not wait for the back-off");
+        assert!(methods(&r.hello("A")).contains(&"session.disconnect".to_string()));
+        assert!(rx.try_recv().is_err());
+
+        // no service: nothing to end
         let mut r = Rig::new();
         let (tx, rx) = mpsc::channel();
-        r.msg(Msg::Quit(tx));
+        assert!(r.msg(Msg::Quit(tx)).open);
+        r.ev(Ev::OpenFailed(unavailable()));
         assert!(rx.try_recv().is_ok());
         assert!(r.w.done());
+    }
+
+    #[test]
+    fn connect_during_the_first_backlog_reports_its_failure() {
+        let mut r = Rig::new();
+        assert!(r.follow().open);
+        let lid = only(&r.hello("A"), "events.list").0;
+        let cid = only(&r.msg(Msg::Connect(json!({}))), "session.connect").0;
+        let lid2 = only(&r.reply(lid, page(vec![closed_rec(1)])), "events.list").0;
+        r.reply(cid, json!({"session_generation": 2}));
+        let mut failed = closed_rec(2);
+        failed["session_generation"] = json!(2);
+        let lid3 = only(&r.reply(lid2, page(vec![failed])), "events.list").0;
+        let id = only(&r.reply(lid3, page(vec![])), "events.subscribe").0;
+        let id = only(&r.reply(id, json!({"stream_id": 1})), "status.get").0;
+        let s = r.reply(id, closed_with_error(2));
+        assert_eq!(conn_error(&s).unwrap().code, ErrorCode::Unreachable);
+    }
+
+    #[test]
+    fn connect_outcome_is_an_error_or_on() {
+        let conn = |conn, error| Out::ConnState(ConnStatePayload { conn, phase: None, connected_at_ms: None, session_seq: 1, error });
+        assert_eq!(connect_outcome(&[conn(ConnState::Connecting, None)]), None);
+        assert_eq!(connect_outcome(&[conn(ConnState::On, None)]), Some(false));
+        assert_eq!(connect_outcome(&[conn(ConnState::Off, Some(unavailable()))]), Some(true));
+        assert_eq!(connect_outcome(&[Out::BackendError(unavailable())]), Some(true));
     }
 
     #[test]

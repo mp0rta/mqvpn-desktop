@@ -63,7 +63,7 @@ impl RateMeter {
             epoch_ms: now_ms,
             dl_mbps: dl,
             ul_mbps: ul,
-            per_path: ifs.iter().map(|&(n, r, t)| PerPath {
+            per_path: ifs.iter().filter(|x| !x.0.is_empty()).map(|&(n, r, t)| PerPath {
                 ifname: n.to_string(), dl_mbps: share(dl, r, sum_r), ul_mbps: share(ul, t, sum_t),
             }).collect(),
             total_rx_bytes: s.rx_bytes,
@@ -110,6 +110,12 @@ mod tests {
         r.sample(0, &idle);
         assert_eq!(r.sample(500, &idle).unwrap().latency_ms, Some(12.0));
         assert_eq!(r.sample(1000, &s(0, 0, vec![])).unwrap().latency_ms, None);
+    }
+    #[test] fn unnamed_path_counts_for_latency_but_has_no_row() {
+        let mut r = RateMeter::new();
+        r.sample(0, &s(0, 0, vec![p("", 0, 0, 7.0, true)]));
+        let t = r.sample(1000, &s(0, 125_000, vec![p("", 0, 125_000, 7.0, true)])).unwrap();
+        assert_eq!((t.latency_ms, t.per_path.len(), t.ul_mbps), (Some(7.0), 0, 1.0));
     }
     #[test] fn loss_is_over_the_last_five_seconds() {
         let mut r = RateMeter::new();

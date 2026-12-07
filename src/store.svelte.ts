@@ -175,7 +175,7 @@ function setBanner(b: Banner | null, dismissMs?: number) {
 // Generic engine and scheduler notices clear themselves; the Settings note and Engine messages list are the record.
 const NOTICE_MS = 8000;
 
-const errorBanner = (e: ApiError) => setBanner({ kind: 'error', text: e.message });
+const errorBanner = (e: ApiError) => setBanner({ kind: 'error', text: e.message, detail: e.detail });
 
 function countdown(sec: number) {
   setBanner({ kind: 'error', text: `Server unreachable — retrying in ${sec}s` });
