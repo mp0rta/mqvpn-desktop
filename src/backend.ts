@@ -13,6 +13,7 @@ import type {
   PathUpdateEvent,
   ReconnectPendingEvent,
   RedundantEvent,
+  ReorderStats,
   SchedulerStatus,
   Snapshot,
   StatsTick,
@@ -25,6 +26,7 @@ export type BackendEvent =
   | { type: 'conn-state'; payload: ConnStateEvent }
   | { type: 'path-update'; payload: PathUpdateEvent }
   | { type: 'stats-tick'; payload: StatsTick }
+  | { type: 'reorder-stats'; payload: ReorderStats }
   | { type: 'reconnect-pending'; payload: ReconnectPendingEvent }
   | { type: 'backend-error'; payload: ApiError }
   | { type: 'engine-message'; payload: EngineMessage }
@@ -33,7 +35,7 @@ export type BackendEvent =
   | { type: 'backend-info'; payload: BackendInfoEvent };
 
 const EVENTS: BackendEvent['type'][] = [
-  'conn-state', 'path-update', 'stats-tick', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler', 'redundant', 'backend-info',
+  'conn-state', 'path-update', 'stats-tick', 'reorder-stats', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler', 'redundant', 'backend-info',
 ];
 
 /** §1.2 startup: subscribe, buffer, snapshot, replay, then live. Resolves to the unlisten-all fn. */

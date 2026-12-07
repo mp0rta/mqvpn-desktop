@@ -4,6 +4,7 @@ import { cmd, start, toPaths, type BackendEvent } from './backend';
 import {
   backupMode, connEffects, dirtyPatch, engineBanner, failoverBanner, fieldErrors, gatePatch, redundantBanner, rolePatch, schedulerBanner,
 } from './derive';
+import { pushReorder } from './reorder';
 import type { AppState, Banner, Path, Screen, Settings, ShownRole } from './types';
 
 // Inside Tauri the backend events drive the state; in a plain browser the mock
@@ -120,6 +121,7 @@ function initialState(p: Required<Persisted>): AppState {
     totUl: 0,
     latency: REAL ? null : 24,
     loss: REAL ? null : 0,
+    reorder: { hist: { prev: null, samples: [] }, last: null },
     mqvpnVersion: REAL ? null : '0.17.0',
     messages: [],
     serverScheduler: null,
@@ -369,6 +371,7 @@ function applyConn(e: ConnStateEvent) {
     app.perPath = [];
     app.totDl = 0;
     app.totUl = 0;
+    app.reorder = { hist: { prev: null, samples: [] }, last: null };
     app.elapsed = 0;
     app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
   }
@@ -428,6 +431,10 @@ function applyEvent(e: BackendEvent) {
       app.loss = t.lossPct;
       return;
     }
+    case 'reorder-stats':
+      if (app.conn !== 'on') return; // a reply already on its way when the session left `on`
+      app.reorder = { hist: pushReorder(app.reorder.hist, e.payload), last: e.payload };
+      return;
     case 'reconnect-pending':
       return countdown(e.payload.delaySec);
     case 'backend-error':
