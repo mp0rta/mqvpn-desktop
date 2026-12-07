@@ -30,6 +30,10 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
   reorder port fields, TCP boost, packet size, the field errors and the
   dimmed connect button; the scheduler label maps `failover` → "Backup".
 - Grounding: needs mqvpn `main` at commit 4ef2775 for these keys.
+- §5 / §9.6: `reorder-stats` carries the service's `stats.reorder` counters
+  once a second while `conn` is `on` and `reorderEnabled`; a service without
+  the method is not asked again on that attach. `residenceBuckets` needs
+  mqvpn's `residence_buckets` member (`feat/mgmt-reorder-buckets`), else `null`.
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.1 / §7: the watchdog measures the age of the oldest unanswered request
@@ -442,6 +446,7 @@ Rules:
 | `conn-state` | `{ conn, phase, connectedAtMs, sessionSeq, error? }` | On every change of `conn`, `phase`, `connectedAtMs` or `sessionSeq`, and to deliver a failure's error. `error` (an `ApiError`) present when `conn` is `'error'` (the link error; a `sessionSeq` change while `conn` stays `'error'` carries none), or when entering `'off'`/`'reconnecting'` due to a failure (§9.4). |
 | `path-update` | `{ paths: PathSnapshot[], interfaces: NetInterface[] }` | Full arrays, on any path/interface change (link up/down, role change, status change). N ≤ 8 (`MQVPN_MAX_PATHS`), so full-array is cheap and removes ordering bugs. |
 | `stats-tick` | `StatsTick` | About every 500 ms while `conn === 'on'`, from the service's counters (§9.6). Stops in every other state. |
+| `reorder-stats` | `{ epochMs, delivered, gap, gapFilled, gapTimeout, residenceBuckets }` | About every 1000 ms while `conn === 'on'` and `reorderEnabled`, from the service's `stats.reorder` (§9.6). None from a service without the method. |
 | `reconnect-pending` | `{ delaySec, attempt }` | When the service schedules a retry (a new `next_retry_at`). `delaySec` = time to it, rounded up. `attempt` is backend-counted: +1 per new retry time, 0 again once connected or in a new session. UI shows the retry countdown in the red banner. |
 | `backend-error` | `ApiError` | Any failure not tied to a `conn-state` transition: settings write failed, the service refused a `connect`, `connect` while the backend is not attached, a session failure that leaves `conn` at `off` (§9.4). |
 | `engine-message` | `EngineMessage` | One per event-log record that carries a message (§9.4), in order. An append, not full state: the frontend appends it to its list (cap 200, drop oldest). |
@@ -822,6 +827,19 @@ clock did not advance; the latter leaves the last tick in place.
 - `lossPct`: 100 × Δ`traffic.dgram_lost` / Δ`traffic.dgram_sent` over the
   samples of the last 5 s; `null` when nothing was sent.
 - A counter that goes backwards counts as 0.
+
+`reorder-stats`: while the last `status.get` showed `conn` `on` and
+`reorderEnabled` is set, a `status.get` sent at least 1000 ms after the last
+`stats.reorder` also sends one, never while one is unanswered. Each reply is
+one event: `epochMs` is when it arrived; `delivered`, `gap`, `gapFilled` and
+`gapTimeout` are the members `delivered`, `gap`, `gap_filled` and
+`gap_timeout` (a missing one reads 0), cumulative for the service's current
+connection, so a decrease means a new connection. `residenceBuckets` is
+`residence_buckets`, the 12 cumulative wait-histogram counts, or `null` when
+the member is not an array of 12 unsigned integers (a service older than it).
+An error reply raises no error. JSON-RPC `-32601` (method not found) stops
+the requests until the next attach; any other error, such as 1000
+`unavailable` between sessions, is dropped and the next one goes out as usual.
 
 ## 10. Traceability — every mock element has a data source
 
