@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { toPaths } from './backend.ts';
+import { cmd, toPaths } from './backend.ts';
 import type { NetInterface, PathSnapshot } from './api.ts';
 
 const nif = (over: Partial<NetInterface> = {}): NetInterface => ({
   ifname: 'enp4s0', kind: 'ethernet', displayName: 'Ethernet', networkName: null, up: true, ...over,
 });
-const ps = (over: Partial<PathSnapshot> = {}): PathSnapshot => ({ ifname: 'enp4s0', role: 'use', status: null, wasActive: false, ...over });
+const ps = (over: Partial<PathSnapshot> = {}): PathSnapshot => ({ ifname: 'enp4s0', role: 'use', status: null, wasActive: false, backup: false, ...over });
 
 test('down interface is unavailable with "No cable"', () => {
   const [p] = toPaths([nif({ up: false })], [ps()], []);
@@ -37,4 +37,49 @@ test('rate is carried from prev by id', () => {
   const [p] = toPaths([nif()], [ps({ status: 'active' })], [{ ...prev, rate: 42 }]);
   assert.equal(p.rate, 42);
   assert.equal(toPaths([nif({ ifname: 'other' })], [ps({ ifname: 'other' })], [{ ...prev, rate: 42 }])[0].rate, 0);
+});
+test('backup is carried from the snapshot', () => {
+  assert.deepEqual(toPaths([nif(), nif({ ifname: 'wwan0' })], [ps({ backup: true }), ps({ ifname: 'wwan0' })], []).map((p) => p.backup), [true, false]);
+});
+
+// Stub Tauri's invoke: each call is recorded on entry and settles when the test says so.
+const calls: { cmd: string; args: unknown; settle: (ok: boolean) => void }[] = [];
+(globalThis as any).window = {
+  __TAURI_INTERNALS__: {
+    invoke: (cmd: string, args: unknown) =>
+      new Promise((res, rej) => calls.push({ cmd, args, settle: (ok) => (ok ? res(undefined) : rej({ code: 'invalid-settings' })) })),
+  },
+};
+const tick = () => new Promise((r) => setTimeout(r, 0));
+for (const [name, first] of [
+  ['saveSettings', () => cmd.saveSettings({ insecure: false })],
+  ['setPathRole', () => cmd.setPathRole('wwan0', 'use', true)],
+] as const) {
+  for (const ok of [true, false]) {
+    test(`connect waits for an earlier ${name} that ${ok ? 'resolves' : 'rejects'}`, async () => {
+      calls.length = 0;
+      const a = first().catch(() => {});
+      const c = cmd.connect();
+      await tick();
+      assert.deepEqual(calls.map((x) => x.cmd), [name === 'saveSettings' ? 'save_settings' : 'set_path_role']);
+      calls[0].settle(ok);
+      await a;
+      await tick();
+      assert.deepEqual(calls.map((x) => x.cmd).slice(1), ['connect']);
+      calls[1].settle(true);
+      await c;
+    });
+  }
+}
+test('setPathRole sends backup only when given (JSON, as on the wire)', async () => {
+  calls.length = 0;
+  const a = cmd.setPathRole('en0', 'off');
+  await tick();
+  calls[0].settle(true);
+  await a;
+  const b = cmd.setPathRole('wwan0', 'use', true);
+  await tick();
+  calls[1].settle(true);
+  await b;
+  assert.deepEqual(calls.map((x) => JSON.parse(JSON.stringify(x.args))), [{ ifname: 'en0', role: 'off' }, { ifname: 'wwan0', role: 'use', backup: true }]);
 });

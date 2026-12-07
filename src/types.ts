@@ -1,7 +1,9 @@
-import type { ConnState, EngineMessage, PathStatus, Scheduler, SchedulerStatus } from './api';
+import type { ConnState, EngineMessage, HybridTcpMode, PathStatus, ReorderProfile, Scheduler, SchedulerStatus } from './api';
 
 export type { ConnState, PathStatus, Scheduler };
 export type Role = 'use' | 'off';
+/** Role as Paths shows it: Backup only under the Backup split. */
+export type ShownRole = 'use' | 'backup' | 'off';
 export type Screen = 'home' | 'paths' | 'stats' | 'settings';
 export type BannerKind = 'warn' | 'ok' | 'error';
 export type PathKind = 'wifi' | 'cell' | 'eth';
@@ -19,6 +21,8 @@ export interface Path {
   status: PathStatus | null;
   /** Was ok (active) at some point this session — gates the degraded rule. */
   wasActive: boolean;
+  /** A backup under the Backup split (backend-owned). */
+  backup: boolean;
   /** Nominal capacity in Mbps driving the demo traffic simulation. */
   base: number;
   rate: number;
@@ -46,6 +50,13 @@ export interface Settings {
   redundant: boolean;
   ipv6: boolean;
   traySpeed: boolean;
+  redundantPorts: string;
+  reorderEnabled: boolean;
+  reorderProfile: ReorderProfile;
+  reorderPorts: string;
+  hybridEnabled: boolean;
+  hybridTcpMode: HybridTcpMode;
+  pmtud: boolean;
 }
 
 export interface AppState {

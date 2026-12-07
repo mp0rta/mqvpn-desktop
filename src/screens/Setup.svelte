@@ -3,7 +3,7 @@
   import Toggle from '../components/Toggle.svelte';
   import { pathViews } from '../derive';
   import { mergeDiagram, pathIcon } from '../icons';
-  import { app, finishSetup, obBack, obNext, setRole, setSettings, toggleKeyShown } from '../store.svelte';
+  import { app, finishSetup, obBack, obNext, setSettings, setShownRole, toggleKeyShown } from '../store.svelte';
 
   const s = $derived(app.settings);
   const step = $derived(app.obStep);
@@ -121,7 +121,7 @@
             </div>
           </div>
           {#if p.avail}
-            <Segmented value={p.role} onchange={(role) => setRole(p.id, role)} />
+            <Segmented value={p.role} onchange={(role) => setShownRole(p.id, role, false)} />
           {/if}
         </div>
       {/each}

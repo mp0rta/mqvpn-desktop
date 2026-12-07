@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  connEffects, engineBanner, failoverBanner, fmtClock, pathStatus, RATE_CHART_H, rateChart, redundantBanner, schedulerApplied, schedulerBanner,
-  schedulerLabel, settingsLocked, titleDotColor,
+  connEffects, dirtyPatch, downPaths, engineBanner, failoverBanner, fieldErrors, fmtClock, gatePatch, pathStatus, RATE_CHART_H, rateChart,
+  redundantBanner, redundantPortsOk, reorderCaption, rolePatch, scanReorderPorts, schedulerApplied, schedulerBanner, schedulerLabel,
+  settingsLocked, shownRole, SPLIT_PATCH, splitOf, titleDotColor,
 } from './derive.ts';
 import type { EngineMessage, SchedulerStatus } from './api.ts';
-import type { AppState, Banner, Path } from './types.ts';
+import type { AppState, Banner, Path, Settings } from './types.ts';
 
 const mk = (over: Partial<Path> = {}): Path => ({
   id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'Net', role: 'use',
-  avail: true, status: null, wasActive: false, base: 10, rate: 0, ...over,
+  avail: true, status: null, wasActive: false, backup: false, base: 10, rate: 0, ...over,
 });
 const state = (over: Partial<AppState>): AppState => ({ conn: 'on', paths: [], ...over }) as AppState;
 
@@ -40,27 +41,27 @@ test('title dot: one colour per state, same as the tray', () => {
 test('lost banner names remaining, ifname on name clash', () => {
   const a = mk({ id: 'enp4s0', dev: 'enp4s0', name: 'Ethernet', status: 'active', wasActive: true });
   const b = mk({ id: 'enp5s0', dev: 'enp5s0', name: 'Ethernet', status: 'active', wasActive: true });
-  assert.deepEqual(failoverBanner([a, b], [{ ...a, avail: false }, b]), { kind: 'warn', text: 'enp4s0 lost — traffic continues on enp5s0.' });
-  assert.deepEqual(failoverBanner([{ ...a, avail: false }, b], [a, b]), { kind: 'ok', text: 'enp4s0 is back — sharing traffic across both connections again.' });
+  assert.deepEqual(failoverBanner([a, b], [{ ...a, avail: false }, b], false), { kind: 'warn', text: 'enp4s0 lost — traffic continues on enp5s0.' });
+  assert.deepEqual(failoverBanner([{ ...a, avail: false }, b], [a, b], false), { kind: 'ok', text: 'enp4s0 is back — sharing traffic across both connections again.' });
 });
 test('no remaining path → null; no change → undefined', () => {
   const a = mk({ id: 'a', status: 'active', wasActive: true });
   const b = mk({ id: 'b', status: 'active', wasActive: true });
   const lost = (p: Path) => ({ ...p, status: 'closed' as const });
-  assert.equal(failoverBanner([a, b], [lost(a), lost(b)]), null);
-  assert.equal(failoverBanner([a, b], [a, b]), undefined);
+  assert.equal(failoverBanner([a, b], [lost(a), lost(b)], false), null);
+  assert.equal(failoverBanner([a, b], [a, b], false), undefined);
 });
 test('fresh connect raises no banner', () => {
   const a = mk({ id: 'a' });
   const b = mk({ id: 'b' });
   const up = (p: Path) => ({ ...p, status: 'active' as const, wasActive: true });
-  assert.equal(failoverBanner([a, b], [up(a), up(b)]), undefined);
+  assert.equal(failoverBanner([a, b], [up(a), up(b)], false), undefined);
 });
 test('plural back copy', () => {
   const a = mk({ id: 'a', name: 'Wi-Fi', status: 'active', wasActive: true });
   const b = mk({ id: 'b', name: 'Cellular', status: 'active', wasActive: true });
   const down = (p: Path) => ({ ...p, avail: false });
-  assert.equal(failoverBanner([down(a), down(b)], [a, b])?.text, 'Wi-Fi and Cellular are back — sharing traffic across both connections again.');
+  assert.equal(failoverBanner([down(a), down(b)], [a, b], false)?.text, 'Wi-Fi and Cellular are back — sharing traffic across both connections again.');
 });
 
 // Stats: per-direction rate charts (total + one line per carrying path)
@@ -176,4 +177,64 @@ test('conn-state: leaving reconnecting, on or error drops the banner; staying or
   assert.equal(connEffects('on', 1, ev('on')).clearBanner, false);
   assert.equal(connEffects('connecting', 1, ev('off')).clearBanner, false);
   assert.deepEqual(['off', 'error', 'on'].map((c) => connEffects('on', 1, ev(c as 'off')).clearScheduler), [true, true, false]);
+});
+
+// Mobile parity: split choice, Use / Backup / Off, port fields, save rule
+const up = (p: Path): Path => ({ ...p, status: 'active', wasActive: true });
+const defaults = (): Settings => ({
+  serverAddr: '', tlsServerName: '', authKey: '', insecure: false, killSwitch: true, autoReconnect: true, dnsOn: true, dns: '1.1.1.1',
+  scheduler: 'wlb', redundant: false, ipv6: true, traySpeed: true, redundantPorts: '', reorderEnabled: false, reorderProfile: 'cellular_bond',
+  reorderPorts: '443', hybridEnabled: false, hybridTcpMode: 'auto', pmtud: false,
+});
+test('split choice', () => {
+  assert.equal(splitOf({ scheduler: 'failover', redundant: false }), 'backup');
+  assert.equal(splitOf({ scheduler: 'failover', redundant: true }), 'redundant');
+  assert.deepEqual(SPLIT_PATCH.backup, { scheduler: 'failover', redundant: false });
+  assert.equal(schedulerLabel('failover'), 'Backup');
+});
+test('shown role and its patch', () => {
+  assert.equal(shownRole({ role: 'use', backup: true }, true), 'backup');
+  assert.equal(shownRole({ role: 'use', backup: true }, false), 'use');
+  assert.equal(shownRole({ role: 'off', backup: true }, true), 'off');
+  assert.deepEqual(rolePatch('backup', true), { role: 'use', backup: true });
+  assert.deepEqual(rolePatch('use', true), { role: 'use', backup: false });
+  assert.deepEqual(rolePatch('use', false), { role: 'use' }); // keeps the backup flag
+  assert.deepEqual(rolePatch('off', true), { role: 'off' });
+});
+test('standby is not down', () => {
+  assert.deepEqual(downPaths(state({ paths: [{ ...up(wifi), status: 'standby' }] })), []);
+  assert.equal(downPaths(state({ paths: [{ ...up(wifi), status: 'closed' }] })).length, 1);
+});
+test('port fields', () => {
+  assert.deepEqual(scanReorderPorts('443, 4500,443,abc,70000'), { valid: [443, 4500], invalid: ['abc', '70000'] });
+  assert.equal(redundantPortsOk(''), true);
+  assert.equal(redundantPortsOk('4200,'), false);
+  const base = { ...defaults(), reorderPorts: 'abc', redundantPorts: 'x' };
+  assert.deepEqual(fieldErrors(base), {});
+  assert.deepEqual(fieldErrors({ ...base, reorderEnabled: true, redundant: true }), {
+    reorderPorts: 'Enter at least one valid port',
+    redundantPorts: 'Enter ports as a comma-separated list (1-65535)',
+  });
+  assert.equal(reorderCaption({ ...defaults(), reorderPorts: ' 443,4500 ' }),
+    'Re-order packets that arrive mixed-up across connections (UDP ports 443,4500)');
+});
+test('a field is held back only by an error in its own group', () => {
+  const patch = { insecure: false, reorderPorts: '', ...SPLIT_PATCH.backup };
+  assert.deepEqual(gatePatch(patch, { reorderPorts: 'x' }),
+    { now: { insecure: false, scheduler: 'failover', redundant: false }, held: { reorderPorts: '' } });
+  assert.deepEqual(gatePatch(patch, { redundantPorts: 'x' }),
+    { now: { insecure: false, reorderPorts: '' }, held: { scheduler: 'failover', redundant: false } });
+  assert.deepEqual(gatePatch(patch, {}), { now: patch, held: {} });
+});
+test('unsaved edits are the difference from what the backend confirmed', () => {
+  const saved = { ...defaults(), reorderPorts: '4' };
+  assert.deepEqual(dirtyPatch(saved, saved), {});
+  // an edit made while an older save of the same key was in flight is still unsaved after that save lands
+  assert.deepEqual(dirtyPatch({ ...saved, reorderPorts: '', insecure: true }, saved), { reorderPorts: '', insecure: true });
+});
+test('no failover banners under Backup', () => {
+  const [w, c] = [up(wifi), up(cell)];
+  const lost: Path = { ...w, status: 'closed' };
+  assert.equal(failoverBanner([w, c], [lost, c], false)?.kind, 'warn');
+  assert.equal(failoverBanner([w, c], [lost, c], true), undefined);
 });
