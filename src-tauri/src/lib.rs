@@ -6,6 +6,7 @@ mod core;
 mod counters;
 mod model;
 mod netif;
+mod service;
 mod session;
 mod settings;
 mod tray;
