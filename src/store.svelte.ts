@@ -201,7 +201,7 @@ function countdown(sec: number) {
 // failover banner from the transition, then publishes the new paths. Failover copy
 // only applies to a live session; otherwise it would wipe a teardown error banner.
 export function applyPaths(next: Path[]) {
-  const b = app.conn === 'on' ? failoverBanner(app.paths, next, backupMode(app.settings)) : undefined;
+  const b = app.conn === 'on' ? failoverBanner(app.paths, next, backupMode(saved)) : undefined;
   if (b !== undefined) setBanner(b, b?.kind === 'ok' ? 3500 : undefined);
   app.paths = next;
 }
@@ -442,7 +442,7 @@ function applyConn(e: ConnStateEvent) {
 
 function applyScheduler(st: SchedulerStatus | null) {
   app.serverScheduler = st;
-  const b = schedulerBanner(st, app.settings.redundant);
+  const b = schedulerBanner(st, saved.redundant);
   if (b) setBanner(b, NOTICE_MS);
 }
 
