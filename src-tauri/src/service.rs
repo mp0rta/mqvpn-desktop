@@ -51,6 +51,27 @@ pub(crate) fn open_at(path: &Path) -> io::Result<Transport> {
     })
 }
 
+/// First run: the socket is open to group `mqvpn` only. Asks polkit to add the user unless the
+/// account already is a member (then only this login session is stale, and signing in again fixes it).
+#[cfg(target_os = "linux")]
+pub fn join_group() {
+    use std::process::Command;
+    let out = |cmd: &mut Command| cmd.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let Some(user) = out(Command::new("id").arg("-un")).filter(|u| !u.is_empty()) else { return };
+    let Some(groups) = out(Command::new("id").args(["-nG", &user])) else { return };
+    if is_member(&groups) { return; }
+    // absolute: sbin is not on every user's PATH, and pkexec does not search it
+    let _ = Command::new("pkexec").args(["/usr/sbin/usermod", "-aG", GROUP, &user]).status();
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn join_group() {}
+
+const GROUP: &str = "mqvpn";
+
+/// `groups`: the output of `id -nG`.
+fn is_member(groups: &str) -> bool { groups.split_whitespace().any(|g| g == GROUP) }
+
 /// PermissionDenied is the socket's group check; anything else means no service is listening.
 pub fn open_error(e: &io::Error) -> ApiError {
     let code = if e.kind() == io::ErrorKind::PermissionDenied { ErrorCode::ServiceDenied } else { ErrorCode::ServiceUnavailable };
@@ -72,6 +93,13 @@ mod tests {
         let p = std::env::temp_dir().join(format!("mqvpn-service-test-{}-{name}.sock", std::process::id()));
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    #[test]
+    fn group_membership_is_a_whole_word() {
+        assert!(is_member("nori adm mqvpn docker"));
+        assert!(!is_member("nori adm mqvpn-dev xmqvpn"));
+        assert!(!is_member(""));
     }
 
     #[test]

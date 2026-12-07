@@ -20,6 +20,8 @@ rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.3 / §9.6: a path without an interface name counts for `latencyMs`.
 - §9.4: notes that CMP 1.0 has no record type with `notify: true`.
 - §7: the error banner shows `detail` as its tooltip.
+- §9.2: first run on Linux asks polkit to add the user to group `mqvpn`.
+- §1: one app per login session; a second start shows the first's window.
 - §5: a `sessionSeq` change also drops the banner on show, so an error of
   the last session does not stay over one started from the tray.
 
@@ -243,6 +245,9 @@ GUI needs something mqvpn does not provide today, the item is marked
    UI must never show a stale "Connected" or a blank window.
 4. **Commands are idempotent where possible** and return quickly; long
    operations (connecting) are tracked via events, not the command's return.
+5. **One app per login session.** A second start does not open another
+   window or tray icon: it tells the running app, which shows its window,
+   and exits (Tauri's single-instance plugin).
 
 ## 2. Conventions
 
@@ -623,6 +628,11 @@ signals and never waits on the UI.
 
 ### 9.2 Attach
 
+0. Linux, first run: the socket is open to group `mqvpn` only. The first
+   time in an app run that opening it is refused, the backend adds the user
+   to the group through polkit (`pkexec usermod -aG mqvpn <user>`), unless
+   the account already is a member — then only the login session is stale.
+   Either way `service-denied` stays up until the user signs in again.
 1. Open the endpoint (§9.1) and send `system.hello`. The result must carry
    `instance_id` and the capability `session`, else `service-unavailable`.
    On success the core is linked: `backend-info` with `ipc: 'cmp'` and the

@@ -47,7 +47,14 @@ impl Backend {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let b = app.state::<Backend>();
-            run(rx, tx, &b.core, service::open, |outs| emit_all(&app, outs));
+            // once per run: a refused prompt must not come back at every attach attempt
+            let asked = AtomicBool::new(false);
+            let open = || service::open().inspect_err(|e| {
+                if e.kind() == io::ErrorKind::PermissionDenied && !asked.swap(true, Ordering::Relaxed) {
+                    thread::spawn(service::join_group);
+                }
+            });
+            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs));
         });
     }
 
