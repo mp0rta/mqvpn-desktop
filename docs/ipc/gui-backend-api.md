@@ -195,7 +195,7 @@ service directly; everything crosses this boundary.
 Grounding: written against mqvpn's client management protocol (CMP 1.0,
 mqvpn `docs/client-mgmt-api.md`) served by `mqvpn-desktop.service`, from an
 mqvpn build whose `system.hello` result carries `instance_id` (`main` after
-mqvpn #584 and the session-identity addition; planned for v0.22.0). Where the
+mqvpn #584 and #585; planned for v0.22.0). Where the
 GUI needs something mqvpn does not provide today, the item is marked
 **[GAP]** with the planned resolution in the companion document.
 
