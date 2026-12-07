@@ -107,7 +107,7 @@ mod tests {
     fn abort_unblocks_a_blocked_read() {
         let path = sock("abort");
         let listener = UnixListener::bind(&path).unwrap();
-        let mut t = open_at(&path).unwrap();
+        let t = open_at(&path).unwrap();
         let (_peer, _) = listener.accept().unwrap();
 
         let (tx, rx) = mpsc::channel();
