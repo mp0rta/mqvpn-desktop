@@ -108,7 +108,8 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     } else {
         (on.map(|i| i.ifname.as_str()).collect(), vec![])
     };
-    // the engine reads `paths` then `backup_paths` and stops at 8 names (MQVPN_MAX_PATHS): keep one primary and the backups
+    // the engine reads `paths` then `backup_paths` and stops at 8 names (MQVPN_MAX_PATHS), under every split;
+    // with backups, keep one primary and the backups
     let keep = if paths.is_empty() { 0 } else { paths.len().min(1.max(8 - backups.len().min(8))) };
     paths.truncate(keep);
     backups.truncate(8 - keep);
@@ -131,9 +132,11 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     });
     if !backups.is_empty() { v["backup_paths"] = json!(backups); }
     if s.dns_on { v["dns"] = json!([s.dns]); }
-    if s.redundant {
-        let ports = parse_redundant_ports(&s.redundant_ports).unwrap_or_default();
-        if !ports.is_empty() { v["redundant_ports"] = json!(ports.iter().map(u16::to_string).collect::<Vec<_>>().join(",")); }
+    let raw = s.redundant_ports.trim();
+    if s.redundant && !raw.is_empty() {
+        // an invalid stored list goes as typed: the engine refuses it instead of duplicating all UDP
+        v["redundant_ports"] = json!(parse_redundant_ports(raw)
+            .map_or(raw.to_string(), |p| p.iter().map(u16::to_string).collect::<Vec<_>>().join(",")));
     }
     if s.reorder_enabled {
         v["reorder"] = json!({"enabled": true});
@@ -273,6 +276,8 @@ mod tests {
         assert_eq!(v["reorder_rules"], json!([{"proto":"udp","port":443,"profile":"fiber_lte"},{"proto":"udp","port":4500,"profile":"fiber_lte"}]));
         assert_eq!(v["hybrid"], json!({"enabled": true, "tcp": "auto"}));
         assert_eq!((&v["pmtud"], &v["redundant_ports"]), (&json!(true), &json!("4200,9000")));
+        let bad = AppSettings { redundant_ports: " 4200, x ".into(), ..s };
+        assert_eq!(mqvpn_config(&bad, &[])["redundant_ports"], json!("4200, x"));
         let off = mqvpn_config(&AppSettings::default(), &[]);
         for k in ["reorder", "reorder_rules", "hybrid", "pmtud", "redundant_ports", "backup_paths"] { assert!(off.get(k).is_none(), "{k}"); }
     }
