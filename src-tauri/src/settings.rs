@@ -2,7 +2,7 @@ use crate::model::*;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use.
@@ -84,31 +84,6 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     let name = s.tls_server_name.trim();
     if !name.is_empty() { v["tls_server_name"] = json!(name); }
     v
-}
-
-pub fn write_session_config(v: &Value) -> Result<PathBuf, ApiError> {
-    write_session_config_in(std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from), v)
-}
-
-fn write_session_config_in(rt: Option<PathBuf>, v: &Value) -> Result<PathBuf, ApiError> {
-    let io = |e: std::io::Error| ApiError::new(ErrorCode::SpawnFailed, Some(e.to_string()));
-    let dir = match rt {
-        Some(r) => r.join("mqvpn-desktop"),
-        None => {
-            let uid = fs::metadata("/proc/self").map_err(io)?.uid();
-            std::env::temp_dir().join(format!("mqvpn-desktop-{uid}"))
-        }
-    };
-    fs::create_dir_all(&dir).map_err(io)?;
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(io)?;
-    let p = dir.join("session.json");
-    match fs::remove_file(&p) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
-        _ => {}
-    }
-    let bytes = serde_json::to_vec(v).map_err(|e| ApiError::new(ErrorCode::SpawnFailed, Some(e.to_string())))?;
-    write_private(&p, &bytes).map_err(io)?;
-    Ok(p)
 }
 
 #[cfg(test)]
@@ -195,15 +170,5 @@ mod tests {
         for bad in ["dns.google", "fe80::1%eth0", "", " 1.1.1.1"] {
             assert_eq!(merge_patch(&cur, json!({"dns":bad})).unwrap_err().code, ErrorCode::InvalidSettings, "{bad}");
         }
-    }
-    #[test] fn session_config_is_private() {
-        let d = tmp("session");
-        let p = write_session_config_in(Some(d.clone()), &json!({"a":1})).unwrap();
-        assert_eq!(p, d.join("mqvpn-desktop").join("session.json"));
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(mode(p.parent().unwrap()), 0o700);
-        write_session_config_in(Some(d.clone()), &json!({"a":2})).unwrap(); // replaces existing
-        assert_eq!(fs::read_to_string(&p).unwrap(), r#"{"a":2}"#);
-        fs::remove_dir_all(d).unwrap();
     }
 }

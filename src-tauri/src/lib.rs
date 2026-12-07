@@ -2,7 +2,6 @@
 // and bridges it to the frontend via the commands (§4) and events (§5) in `session`.
 mod core;
 mod counters;
-mod logline;
 mod model;
 mod netif;
 mod session;

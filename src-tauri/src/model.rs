@@ -123,14 +123,13 @@ pub struct BackendInfo {
 #[serde(rename_all = "lowercase")]
 pub enum MsgLevel { Info, Warn, Error }
 
-/// One mqvpn `[WRN]`/`[ERR]` line (or a redundant-mode notice), kept so nothing the engine says is dropped.
+/// One engine message (or a redundant-mode notice), kept so nothing the engine says is dropped.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineMessage {
     pub epoch_ms: i64,
     pub level: MsgLevel,
     pub text: String,
-    pub code: Option<String>,
     /// false for diagnostics that must not raise a banner (xquic's own).
     pub notify: bool,
 }
@@ -139,8 +138,14 @@ pub struct EngineMessage {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SchedulerStatus {
-    pub requested: Scheduler,
+    pub requested: String,
     pub server: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RedundantPayload {
+    pub paused: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -156,6 +161,10 @@ pub struct Snapshot {
     /// Oldest first, capped at 200.
     pub messages: Vec<EngineMessage>,
     pub server_scheduler: Option<SchedulerStatus>,
+    pub session_seq: u64,
+    pub redundant_paused: bool,
+    /// Some only while conn == Error: a window that loads while the service is down has no event to learn it from.
+    pub error: Option<ApiError>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -164,6 +173,7 @@ pub struct ConnStatePayload {
     pub conn: ConnState,
     pub phase: Option<ConnPhase>,
     pub connected_at_ms: Option<i64>,
+    pub session_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ApiError>,
 }
@@ -186,8 +196,8 @@ pub struct ReconnectPayload {
 #[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
     InvalidSettings,
-    ElevationDenied,
-    SpawnFailed,
+    ServiceUnavailable,
+    ServiceDenied,
     Unreachable,
     TlsFailed,
     AuthFailed,
@@ -210,8 +220,8 @@ impl ApiError {
         use ErrorCode::*;
         let message = match code {
             InvalidSettings => "Server address and access key are required.",
-            ElevationDenied => "mqvpn needs administrator access to create the tunnel.",
-            SpawnFailed => "Couldn't start the VPN engine.",
+            ServiceUnavailable => "The mqvpn service isn't running.",
+            ServiceDenied => "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in.",
             Unreachable => "Can't reach the server. Check the address and your connection.",
             TlsFailed => "The server's identity couldn't be verified.",
             AuthFailed => "The access key was rejected. Check it with your server admin.",
@@ -227,6 +237,7 @@ impl ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test] fn wire_shapes() {
         let e = ApiError::new(ErrorCode::AuthFailed, None);
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::json!({"code":"auth-failed","message":"The access key was rejected. Check it with your server admin."}));
@@ -240,9 +251,12 @@ mod tests {
         assert!(!serde_json::from_str::<AppSettings>(r#"{"scheduler":"minrtt"}"#).unwrap().redundant);
         assert_eq!(serde_json::to_value(AppSettings::default()).unwrap()["redundant"], false);
         assert!(serde_json::to_value(AppSettings::default()).unwrap().get("authKey").is_none());
-        let m = EngineMessage { epoch_ms: 5, level: MsgLevel::Warn, text: "t".into(), code: None, notify: true };
-        assert_eq!(serde_json::to_value(m).unwrap(), serde_json::json!({"epochMs":5,"level":"warn","text":"t","code":null,"notify":true}));
-        let st = SchedulerStatus { requested: Scheduler::Wlb, server: None };
-        assert_eq!(serde_json::to_value(st).unwrap(), serde_json::json!({"requested":"wlb","server":null}));
+        let m = EngineMessage { epoch_ms: 5, level: MsgLevel::Warn, text: "t".into(), notify: true };
+        assert_eq!(serde_json::to_value(m).unwrap(), json!({"epochMs":5,"level":"warn","text":"t","notify":true}));
+        let st = SchedulerStatus { requested: "wlb".into(), server: None };
+        assert_eq!(serde_json::to_value(st).unwrap(), json!({"requested":"wlb","server":null}));
+        assert_eq!(serde_json::to_value(ApiError::new(ErrorCode::ServiceUnavailable, None)).unwrap(),
+            json!({"code":"service-unavailable","message":"The mqvpn service isn't running."}));
+        assert_eq!(serde_json::to_value(RedundantPayload { paused: true }).unwrap(), json!({"paused":true}));
     }
 }
