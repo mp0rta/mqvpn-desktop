@@ -215,8 +215,9 @@ GUI needs something mqvpn does not provide today, the item is marked
    so replay always converges on current state. No initial-state event is
    emitted on subscribe (the backend cannot observe `listen()` attaching).
    Backend obligation making the replay rule exact: the session worker
-   (§9.1) is the serialized actor. It is the only writer of connection,
-   path, scheduler and redundant state, and every emit — the worker's and a
+   (§9.1) is the serialized actor. It is the only caller of the core's
+   session updates (`apply`/`link`/`connect_accepted`/`on_record`/
+   `stats_tick`), and every emit — the worker's and a
    command's — happens while holding the one lock on that state, from which
    `get_snapshot` also reads; so delivery order matches emission order.
 3. **No silent failures.** Every backend-detected failure surfaces as a
@@ -380,7 +381,7 @@ Rules:
 
 | Event | Payload | Cadence |
 |---|---|---|
-| `conn-state` | `{ conn, phase, connectedAtMs, sessionSeq, error? }` | On every change of `conn`, `phase`, `connectedAtMs` or `sessionSeq`, and to deliver a failure's error. `error` (an `ApiError`) present when `conn` is `'error'` (the link error), or when entering `'off'`/`'reconnecting'` due to a failure (§9.4). |
+| `conn-state` | `{ conn, phase, connectedAtMs, sessionSeq, error? }` | On every change of `conn`, `phase`, `connectedAtMs` or `sessionSeq`, and to deliver a failure's error. `error` (an `ApiError`) present when `conn` is `'error'` (the link error; a `sessionSeq` change while `conn` stays `'error'` carries none), or when entering `'off'`/`'reconnecting'` due to a failure (§9.4). |
 | `path-update` | `{ paths: PathSnapshot[], interfaces: NetInterface[] }` | Full arrays, on any path/interface change (link up/down, role change, status change). N ≤ 8 (`MQVPN_MAX_PATHS`), so full-array is cheap and removes ordering bugs. |
 | `stats-tick` | `StatsTick` | About every 500 ms while `conn === 'on'`, from the service's counters (§9.6). Stops in every other state. |
 | `reconnect-pending` | `{ delaySec, attempt }` | When the service schedules a retry (a new `next_retry_at`). `delaySec` = time to it, rounded up. `attempt` is backend-counted: +1 per new retry time, 0 again once connected or in a new session. UI shows the retry countdown in the red banner. |
@@ -428,7 +429,8 @@ Invariants:
 ## 6. Connection state machine
 
 Backend states map from `mqvpn_client_state_t` (libmqvpn.h), which CMP
-`session.state` reports by the same names in lowercase (§9.3):
+`session.state` reports by the same names in lowercase, except `IDLE` =
+`starting` and `ESTABLISHED` = `connected` (§9.3):
 
 ```
 libmqvpn                 GUI ConnState    GUI phase / copy (Home subtitle)
@@ -560,8 +562,9 @@ that fails with permission denied is `service-denied`; any other failure is
 `service-unavailable` (§7).
 
 One worker thread owns the link. It is the only code that talks to the
-service and the only caller of the core's state updates; it also runs the
-interface scan. It handles one channel of messages:
+service and the only caller of the core's session updates (`apply`,
+`link`, `connect_accepted`, `on_record`, `stats_tick`); it also runs the
+periodic interface scan. It handles one channel of messages:
 
 | Message | From | Effect |
 |---|---|---|
@@ -587,8 +590,8 @@ Deadlines (monotonic clock):
   poll keeps "Connecting…" immediate.
 - *Cadence*: the periodic poll and the interface scan run every 500 ms
   while `conn` is not `off` or the window is visible, every 5 s otherwise
-  (`off` and hidden in the tray). Notifications, commands and
-  `Visible(true)` wake the poll at once.
+  (`off` and hidden in the tray). Notifications, command replies
+  and `Visible(true)` wake the poll at once.
 - *Watchdog*: 15 s with a request outstanding and no line from the service
   → the link is aborted with `ipc-lost`. A slow reply alone is not a loss:
   the service answers nothing while a session start resolves the server
@@ -652,7 +655,8 @@ generation is ignored whole. Nothing else resets session data: not a
 arrives first.
 
 From each view the core emits only what changed (§5): `conn-state`,
-`path-update`, `reconnect-pending`, `server-scheduler`, `redundant`. Path
+`path-update`, `reconnect-pending`, `server-scheduler`, `redundant`, and
+`backend-error` for a failure delivered while `off` (§9.4). Path
 statuses are shown while the session is live; `wasActive` is set only from
 `connected` views (while reconnecting, mqvpn's paths describe the last
 connection) and cleared when the path disappears. `server-scheduler` is
