@@ -21,7 +21,11 @@
 <div class="app">
   <Header />
   {#if !app.setupDone}
-    <Setup />
+    <!-- the banner here too: a first run can already be refused by the service -->
+    <div class="content">
+      <Banner />
+      <Setup />
+    </div>
   {:else}
     <div class="content">
       <Banner />
