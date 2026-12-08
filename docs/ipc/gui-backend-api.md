@@ -12,8 +12,9 @@ rev13 → rev14 (macOS and Windows, 2026-12-09; spec `docs/superpowers/specs/202
   adapter's name on Windows (`Wi-Fi`); `up` there is the operational state.
 - §3.1: `interfaces` lists only physical Wi-Fi, Ethernet and cellular
   interfaces; `RTM_DELLINK` is named as the Linux mechanism.
-- §4: on macOS, `connect` sends nothing while the install or upgrade
-  prompt is open and emits `backend-error` `service-unavailable` instead.
+- §4: on macOS, while the install or upgrade prompt is open, the worker
+  sends no `session.connect` and emits `backend-error` `service-unavailable`
+  instead.
 - §7: `service-denied` on macOS means the account is not an administrator,
   with its own message.
 - §8: the macOS settings path (user-readable only, as on Linux); a file
@@ -461,7 +462,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_snapshot` | — | `Snapshot` | Called on mount / reload after subscribing (§1.2). Never fails; degraded fields are `null`. |
-| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. macOS: while the administrator prompt of §9.2 is open, `connect` sends nothing and emits `backend-error` `service-unavailable`. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
+| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. macOS: while the administrator prompt of §9.2 is open, the worker sends no `session.connect` and emits `backend-error` `service-unavailable` instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
 | `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
@@ -690,7 +691,7 @@ periodic interface scan. It handles one channel of messages:
 |---|---|---|
 | `Line(n, text)` | reader thread of attach `n` | a reply or a notification (dropped unless `n` is the current attach) |
 | `Gone(n, error)` | reader thread of attach `n`, or a failed write | EOF or error: `ipc-lost` with the error text as `detail` (dropped unless `n` is current) |
-| `Connect(config)` | `connect` (already validated) | `session.connect` (§9.5) |
+| `Connect(config)` | `connect` (already validated) | `session.connect` (§9.5); macOS: dropped with `backend-error` while a §9.2 prompt is open |
 | `Disconnect` | `disconnect` | `session.disconnect` (§9.5) |
 | `Visible(bool)` | window shown / hidden, tray menu | sets the cadence below; `true` also polls now, or attaches now if detached |
 | `Quit(reply)` | app exit | §9.5 |

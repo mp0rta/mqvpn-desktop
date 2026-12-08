@@ -56,7 +56,8 @@ impl Backend {
                 }
                 b.lifecycle.on_open_error(e.kind());
             });
-            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs), |idle, v| b.lifecycle.on_first_status(idle, v));
+            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs), |idle, v| b.lifecycle.on_first_status(idle, v),
+                || b.lifecycle.connect_refusal());
         });
     }
 
@@ -111,8 +112,9 @@ pub(crate) fn now_ms() -> i64 {
 /// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§5).
 /// The core lock is held only for a `Core` call and its emit, never across I/O or the scan.
 /// `first_status(idle, running_version)`: `Step::first_idle` with the hello's `endpoint_version`.
+/// `refusal`: Some drops a `Connect` and emits that error instead.
 fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(Vec<Out>),
-       first_status: impl Fn(bool, &str)) {
+       first_status: impl Fn(bool, &str), refusal: impl Fn() -> Option<ApiError>) {
     let t0 = Instant::now();
     let mono = || t0.elapsed().as_millis() as u64;
     let lock = || core.lock().unwrap_or_else(PoisonError::into_inner);
@@ -138,7 +140,12 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
         while let Some(e) = ev.take() {
             let s = {
                 let mut c = lock();
-                let mut s = w.step(&mut c, e, mono(), now_ms());
+                // here, not in `connect`: this thread opens the prompts, so one an earlier status opened is seen
+                let refused = if let Ev::Msg(Msg::Connect(_)) = &e { refusal() } else { None };
+                let mut s = match refused {
+                    Some(err) => Step { outs: vec![Out::BackendError(err)], ..Step::default() },
+                    None => w.step(&mut c, e, mono(), now_ms()),
+                };
                 emit(std::mem::take(&mut s.outs));
                 if let Some(idle) = s.first_idle { first_status(idle, c.mqvpn_version.as_deref().unwrap_or("")); }
                 s
@@ -219,10 +226,6 @@ pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
         let outs = core.on_interfaces(ifs);
         emit_all(&app, outs);
         core.check_connect()?;
-        if let Some(e) = b.lifecycle.connect_refusal() {
-            emit_all(&app, vec![Out::BackendError(e)]);
-            return Ok(());
-        }
         settings::mqvpn_config(&core.settings, &core.interfaces)
     };
     b.send(Msg::Connect(cfg));
@@ -464,6 +467,8 @@ impl Worker {
             (Kind::Status { sample, quit }, r) => {
                 let view = r.ok().and_then(|r| engine::view(&r));
                 if let Some(v) = &view {
+                    // known limit: a session started within an attach's first status round trip, and a Quit
+                    // against an older service, may still meet the upgrade prompt
                     if !std::mem::replace(&mut self.a.status_seen, true) { s.first_idle = Some(v.idle); }
                     s.outs.extend(core.apply(v, now));
                     if sample { s.outs.extend(core.stats_tick(v, now)); }
@@ -1234,19 +1239,24 @@ mod tests {
             drop(listener); // the reattach after the close must fail
             peer_tx.send(stream.try_clone().unwrap()).unwrap();
             let mut w = stream.try_clone().unwrap();
+            let mut methods = vec![];
             for line in BufReader::new(stream).lines() {
-                let Ok(line) = line else { return };
+                let Ok(line) = line else { break };
                 let req: Value = serde_json::from_str(&line).unwrap();
-                let result = match req["method"].as_str().unwrap() {
+                let m = req["method"].as_str().unwrap().to_string();
+                let result = match m.as_str() {
                     "system.hello" => json!({"endpoint_version": "0.22.0", "capabilities": ["status", "events", "session"], "instance_id": "A"}),
                     "events.list" => page(vec![]),
                     "events.subscribe" => json!({"stream_id": 1}),
                     "status.get" => status(0, "closed"),
+                    "session.connect" => json!({"session_generation": 1}),
                     m => panic!("unexpected {m}"),
                 };
+                methods.push(m);
                 let reply = json!({"jsonrpc": "2.0", "id": req["id"], "result": result});
-                if w.write_all(format!("{reply}\n").as_bytes()).is_err() { return; }
+                if w.write_all(format!("{reply}\n").as_bytes()).is_err() { break; }
             }
+            methods
         });
 
         // not scoped, and joined only on success: a failed assertion must end the test, not wait on a
@@ -1255,10 +1265,12 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel::<Vec<Out>>();
         let (first_tx, first_rx) = mpsc::channel();
+        let refuse = std::sync::Arc::new(AtomicBool::new(false));
         let worker = {
-            let (tx, path, core) = (tx.clone(), path.clone(), core.clone());
+            let (tx, path, core, refuse) = (tx.clone(), path.clone(), core.clone(), refuse.clone());
             thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap(),
-                |idle, v| first_tx.send((idle, v.to_string())).unwrap()))
+                |idle, v| first_tx.send((idle, v.to_string())).unwrap(),
+                move || refuse.load(Ordering::Relaxed).then(unavailable)))
         };
         let mut outs = vec![];
         // waits on emits, at most `limit`, until `done` holds
@@ -1274,6 +1286,13 @@ mod tests {
             outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
                 && c.conn == ConnState::Off && c.linked() && c.snapshot().session_seq == 1 // the first status is applied
         });
+        // refused (a prompt is open): the error, and nothing written; the fake counts the connects
+        refuse.store(true, Ordering::Relaxed);
+        tx.send(Msg::Connect(json!({}))).unwrap();
+        wait(Duration::from_secs(2), &|outs, _| outs.contains(&Out::BackendError(unavailable())));
+        refuse.store(false, Ordering::Relaxed);
+        tx.send(Msg::Connect(json!({}))).unwrap();
+        wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Connecting);
         let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         peer.shutdown(std::net::Shutdown::Both).unwrap();
         wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Error);
@@ -1283,7 +1302,7 @@ mod tests {
         worker.join().unwrap();
         // the fake's first status is "closed": reported once, idle, with the hello's version
         assert_eq!(first_rx.try_iter().collect::<Vec<_>>(), [(true, "0.22.0".to_string())]);
-        fake.join().unwrap();
+        assert_eq!(fake.join().unwrap().iter().filter(|m| *m == "session.connect").count(), 1, "only the unrefused connect is sent");
         let _ = std::fs::remove_file(&path);
     }
 

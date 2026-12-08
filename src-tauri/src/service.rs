@@ -125,11 +125,11 @@ fn is_member(groups: &str, group: &str) -> bool { groups.split_whitespace().any(
 
 pub const MACOS: bool = cfg!(target_os = "macos");
 /// The engine bundled with the app (`scripts/engine-pin`).
-pub const ENGINE_VERSION: &str = env!("MQVPN_ENGINE_VERSION");
-pub const LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/dev.mp0rta.mqvpn.client.plist";
+const ENGINE_VERSION: &str = env!("MQVPN_ENGINE_VERSION");
+const LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/dev.mp0rta.mqvpn.client.plist";
 
 /// Only plain `x.y.z` on both sides compares; anything else is never lower.
-pub fn version_lt(a: &str, b: &str) -> bool {
+fn version_lt(a: &str, b: &str) -> bool {
     let parse = |s: &str| -> Option<(u64, u64, u64)> {
         let mut it = s.split('.').map(|p| p.parse::<u64>().ok());
         let v = (it.next()??, it.next()??, it.next()??);
@@ -139,11 +139,11 @@ pub fn version_lt(a: &str, b: &str) -> bool {
 }
 
 /// PermissionDenied means a service is there and this account may not use it.
-pub fn fresh_install_due(kind: io::ErrorKind, plist_exists: bool) -> bool {
+fn fresh_install_due(kind: io::ErrorKind, plist_exists: bool) -> bool {
     !plist_exists && kind != io::ErrorKind::PermissionDenied
 }
 
-pub fn upgrade_due(running: &str, bundled: &str, idle: bool) -> bool { idle && version_lt(running, bundled) }
+fn upgrade_due(running: &str, bundled: &str, idle: bool) -> bool { idle && version_lt(running, bundled) }
 
 /// The app installs and upgrades only the macOS system service, and not while `MQVPN_CLIENT_ENDPOINT`
 /// names another: the script always replaces the system LaunchDaemon.
@@ -152,8 +152,11 @@ fn manages_service(macos: bool, endpoint: Option<&OsStr>) -> bool { macos && end
 /// One `id -Gn`.
 fn is_admin() -> bool {
     std::process::Command::new("id").arg("-Gn").output().ok().filter(|o| o.status.success())
-        .is_some_and(|o| is_member(&String::from_utf8_lossy(&o.stdout), "admin"))
+        .is_some_and(|o| in_admin_group(&String::from_utf8_lossy(&o.stdout)))
 }
+
+/// macOS administrators; the service's socket is open to them only. `groups`: the output of `id -Gn`.
+fn in_admin_group(groups: &str) -> bool { is_member(groups, "admin") }
 
 /// Installs the LaunchDaemon when none is there and replaces an older one, each prompt at most once
 /// per run. A no-op off macOS.
@@ -308,9 +311,10 @@ mod tests {
         assert!(is_member("nori adm mqvpn docker", GROUP));
         assert!(!is_member("nori adm mqvpn-dev xmqvpn", GROUP));
         assert!(!is_member("", GROUP));
-        // macOS administrators: no fresh install for a standard account
-        assert!(is_member("staff everyone localaccounts _appserverusr admin _appserveradm", "admin"));
-        assert!(!is_member("staff everyone localaccounts _appserveradm com.apple.access_ssh", "admin"));
+    }
+    #[test] fn only_an_administrator_gets_a_fresh_install() {
+        assert!(in_admin_group("staff everyone localaccounts _appserverusr admin _appserveradm"));
+        assert!(!in_admin_group("staff everyone localaccounts _appserveradm com.apple.access_ssh"));
     }
 
     #[test]
