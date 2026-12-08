@@ -221,7 +221,7 @@ impl ApiError {
         let message = match code {
             InvalidSettings => "Server address and access key are required.",
             ServiceUnavailable => "The mqvpn service isn't running.",
-            ServiceDenied => "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in.",
+            ServiceDenied => denied_message(std::env::consts::OS == "macos"),
             Unreachable => "Can't reach the server. Check the address and your connection.",
             TlsFailed => "The server's identity couldn't be verified.",
             AuthFailed => "The access key was rejected. Check it with your server admin.",
@@ -234,10 +234,20 @@ impl ApiError {
     }
 }
 
+/// macOS: only administrator accounts reach the service socket; elsewhere it is group `mqvpn`.
+fn denied_message(macos: bool) -> &'static str {
+    if macos { "Only administrator accounts can use mqvpn on this Mac." }
+    else { "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in." }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test] fn denied_message_per_system() {
+        assert_eq!(denied_message(true), "Only administrator accounts can use mqvpn on this Mac.");
+        assert!(denied_message(false).starts_with("You don't have permission to use the mqvpn service."));
+    }
     #[test] fn wire_shapes() {
         let e = ApiError::new(ErrorCode::AuthFailed, None);
         assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::json!({"code":"auth-failed","message":"The access key was rejected. Check it with your server admin."}));

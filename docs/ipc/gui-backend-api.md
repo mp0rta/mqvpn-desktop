@@ -503,7 +503,7 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 |---|---|---|
 | `invalid-settings` | (pre-flight); `session.connect` error `1002` | "Server address and access key are required." |
 | `service-unavailable` | socket not found or refused; a hello without `instance_id` or the `session` capability; an error reply to `system.hello`, `events.list` or `events.subscribe` | "The mqvpn service isn't running." |
-| `service-denied` | socket permission denied (the user is not in group `mqvpn`) | "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in." |
+| `service-denied` | socket permission denied (the user is not in group `mqvpn`; macOS: the account is not an administrator) | "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in."; macOS: "Only administrator accounts can use mqvpn on this Mac." |
 | `unreachable` | session `last_error.code` `1004`, `1005`, `1012` | "Can't reach the server. Check the address and your connection." |
 | `tls-failed` | session `last_error.code` `1006` | "The server's identity couldn't be verified." |
 | `auth-failed` | session `last_error.code` `1007` | "The access key was rejected. Check it with your server admin." |
@@ -637,6 +637,10 @@ signals and never waits on the UI.
    to the group through polkit (`pkexec usermod -aG mqvpn <user>`), unless
    the account already is a member — then only the login session is stale.
    Either way `service-denied` stays up until the user signs in again.
+   Windows, first run: the same, once per app run, but the backend adds the
+   account (by SID) to the local group `mqvpn` through a UAC prompt, unless
+   it already is a member. Administrator accounts need this too: the app is
+   not elevated.
 1. Open the endpoint (§9.1) and send `system.hello`. The result must carry
    `instance_id` and the capability `session`, else `service-unavailable`.
    On success the core is linked: `backend-info` with `ipc: 'cmp'` and the

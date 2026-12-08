@@ -78,12 +78,50 @@ pub fn join_group() {
     let _ = Command::new("pkexec").args(["/usr/sbin/usermod", "-aG", GROUP, &user]).status();
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Windows: the app is not elevated, so the add goes through one UAC prompt; administrators need it too.
+#[cfg(windows)]
+pub fn join_group() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let cmd = |prog: &str, args: &[&str]| { let mut c = Command::new(prog); c.args(args).creation_flags(CREATE_NO_WINDOW); c };
+    let Some(out) = cmd("whoami", &["/user", "/fo", "csv", "/nh"]).output().ok().filter(|o| o.status.success()) else { return };
+    let Some(sid) = sid_from_whoami(&String::from_utf8_lossy(&out.stdout)).filter(|s| valid_sid(s)) else { return };
+    if cmd("powershell", &["-NoProfile", "-Command", &member_check_ps(&sid)]).status().is_ok_and(|s| s.success()) { return; }
+    // status ignored: a refused prompt must not be asked again this run
+    let _ = cmd("powershell", &["-NoProfile", "-Command", &add_member_ps(&sid)]).status();
+}
+
+#[cfg(target_os = "macos")]
 pub fn join_group() {}
 
+#[cfg(any(not(target_os = "macos"), test))]
 const GROUP: &str = "mqvpn";
 
+/// The SID is spliced into PowerShell source, so only `S-1-` followed by digits and dashes passes.
+#[cfg(any(windows, test))]
+fn valid_sid(s: &str) -> bool {
+    s.len() <= 184 && s.strip_prefix("S-1-").is_some_and(|r| r.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+}
+
+/// `csv`: the output of `whoami /user /fo csv /nh`.
+#[cfg(any(windows, test))]
+fn sid_from_whoami(csv: &str) -> Option<String> {
+    Some(csv.trim().rsplit_once(',')?.1.trim_matches('"').to_string())
+}
+
+#[cfg(any(windows, test))]
+fn member_check_ps(sid: &str) -> String {
+    format!("if (Get-LocalGroupMember -Group {GROUP} -Member '{sid}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}")
+}
+
+#[cfg(any(windows, test))]
+fn add_member_ps(sid: &str) -> String {
+    format!("Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group {GROUP} -Member {sid}'")
+}
+
 /// `groups`: the output of `id -nG`.
+#[cfg(any(target_os = "linux", test))]
 fn is_member(groups: &str) -> bool { groups.split_whitespace().any(|g| g == GROUP) }
 
 /// PermissionDenied is the socket's group check; anything else means no service is listening.
@@ -105,6 +143,20 @@ mod tests {
     use std::time::Duration;
 
     use crate::model::ErrorCode;
+
+    #[test] fn sid_is_validated() {
+        assert!(valid_sid("S-1-5-21-1004336348-1177238915-682003330-1001"));
+        for bad in ["", "S-1-5-21-1'; rm", "s-1-5", "S-1-5-21 1", "Administrators", "S-1-5-21-\"x\""] { assert!(!valid_sid(bad), "{bad}"); }
+    }
+    #[test] fn sid_from_whoami_reads_the_last_csv_field() {
+        assert_eq!(sid_from_whoami("\"pc\\nori\",\"S-1-5-21-1-2-3-1001\"\r\n").as_deref(), Some("S-1-5-21-1-2-3-1001"));
+        assert_eq!(sid_from_whoami("garbage"), None);
+    }
+    #[test] fn powershell_lines_carry_only_the_sid() {
+        let sid = "S-1-5-21-1-2-3-1001";
+        assert_eq!(member_check_ps(sid), "if (Get-LocalGroupMember -Group mqvpn -Member 'S-1-5-21-1-2-3-1001' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }");
+        assert_eq!(add_member_ps(sid), "Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group mqvpn -Member S-1-5-21-1-2-3-1001'");
+    }
 
     fn sock(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("mqvpn-service-test-{}-{name}.sock", std::process::id()));
