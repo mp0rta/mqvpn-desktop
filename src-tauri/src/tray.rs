@@ -55,8 +55,8 @@ pub fn view(s: &Snapshot, down: usize, stats: Option<&StatsTick>, retry_at_ms: O
             _ => "Contacting server…",
         }),
         Tone::Reconnecting => {
-            // reconnect_interval is fixed at 5 s; like the window's banner the countdown stops at 1s
-            let sec = retry_at_ms.map_or(5, |t| ((t - now_ms + 999) / 1000).max(1));
+            // like the window's banner the countdown stops at 1s
+            let sec = retry_at_ms.map_or(crate::settings::RECONNECT_INTERVAL_SEC, |t| ((t - now_ms + 999) / 1000).max(1));
             format!("Server unreachable — retrying in {sec}s")
         }
         Tone::Off => "Not Connected".into(),

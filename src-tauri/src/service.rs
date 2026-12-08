@@ -42,22 +42,11 @@ pub fn open() -> io::Result<Transport> {
     Err(last.expect("endpoints is never empty"))
 }
 
-#[cfg(unix)]
 pub(crate) fn open_at(path: &Path) -> io::Result<Transport> {
     use std::net::Shutdown;
+    #[cfg(unix)]
     use std::os::unix::net::UnixStream;
-    let s = UnixStream::connect(path)?;
-    let (writer, killer) = (s.try_clone()?, s.try_clone()?);
-    Ok(Transport {
-        reader: Box::new(s),
-        writer: Box::new(writer),
-        abort: Box::new(move || { let _ = killer.shutdown(Shutdown::Both); }),
-    })
-}
-
-#[cfg(windows)]
-pub(crate) fn open_at(path: &Path) -> io::Result<Transport> {
-    use std::net::Shutdown;
+    #[cfg(windows)]
     use uds_windows::UnixStream;
     let s = UnixStream::connect(path)?;
     let (writer, killer) = (s.try_clone()?, s.try_clone()?);

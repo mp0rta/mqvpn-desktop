@@ -264,7 +264,7 @@ impl ApiError {
         let message = match code {
             InvalidSettings => "Server address and access key are required.",
             ServiceUnavailable => "The mqvpn service isn't running.",
-            ServiceDenied => denied_message(std::env::consts::OS == "macos"),
+            ServiceDenied => denied_message(crate::service::MACOS),
             Unreachable => "Can't reach the server. Check the address and your connection.",
             TlsFailed => "The server's identity couldn't be verified.",
             AuthFailed => "The access key was rejected. Check it with your server admin.",

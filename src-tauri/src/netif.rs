@@ -1,4 +1,5 @@
 use crate::model::{IfKind, NetInterface};
+#[cfg(any(target_os = "linux", test))]
 use std::{fs, path::Path};
 
 #[cfg(target_os = "linux")]
@@ -18,9 +19,9 @@ pub fn list_interfaces() -> Vec<NetInterface> {
             };
             #[cfg(windows)]
             let physical = connector_present(i.index);
-            // netdev's is_physical() also requires up+running here, which would drop an unplugged adapter
             // Only hardware ports macOS itself lists get a friendly name (SystemConfiguration); anpi*, ap1
             // and llw0 are Ethernet-typed at the BSD level but are not ports a user can pick.
+            // netdev's is_physical() also requires up+running here, which would drop an unplugged adapter.
             #[cfg(not(windows))]
             let physical = !i.is_tun() && !i.is_loopback() && i.friendly_name.is_some();
             let o = OsIf { name: i.name.clone(), friendly_name: i.friendly_name.clone(), kind, physical, up: i.oper_state == OperState::Up };
@@ -42,26 +43,32 @@ fn connector_present(index: u32) -> bool {
     ok && row.InterfaceAndOperStatusFlags._bitfield & 0b100 != 0
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+/// The row label of a kind the list shows; None for `Other`, which it does not show.
+fn label(kind: &IfKind) -> Option<&'static str> {
+    match kind {
+        IfKind::Wifi => Some("Wi-Fi"),
+        IfKind::Cellular => Some("Cellular"),
+        IfKind::Ethernet => Some("Ethernet"),
+        IfKind::Other => None,
+    }
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
 struct OsIf { name: String, friendly_name: Option<String>, kind: Option<IfKind>, physical: bool, up: bool }
 
 /// Windows paths bind by the adapter's friendly name, macOS by the BSD name.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(any(not(target_os = "linux"), test))]
 fn from_os(i: &OsIf, by_friendly_name: bool) -> Option<NetInterface> {
     if !i.physical { return None; }
-    let (kind, name) = match i.kind {
-        Some(IfKind::Wifi) => (IfKind::Wifi, "Wi-Fi"),
-        Some(IfKind::Cellular) => (IfKind::Cellular, "Cellular"),
-        Some(IfKind::Ethernet) => (IfKind::Ethernet, "Ethernet"),
-        Some(IfKind::Other) | None => return None,
-    };
+    let kind = i.kind.clone()?;
+    let name = label(&kind)?;
     let ifname = if by_friendly_name { i.friendly_name.clone()? } else { i.name.clone() };
     if ifname.is_empty() { return None; }
     Some(NetInterface { ifname, kind, display_name: name.into(), network_name: None, up: i.up })
 }
 
 /// Physical NICs only: virtual devices (tun, tailscale, lo) have no `device` entry.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn list_sysfs(sys_class_net: &Path) -> Vec<NetInterface> {
     let Ok(rd) = fs::read_dir(sys_class_net) else { return vec![] };
     let mut v: Vec<NetInterface> = rd
@@ -69,13 +76,14 @@ fn list_sysfs(sys_class_net: &Path) -> Vec<NetInterface> {
         .filter_map(|e| {
             let p = e.path();
             if !p.join("device").exists() { return None; }
-            let (kind, name) = if p.join("wireless").exists() || p.join("phy80211").exists() {
-                (IfKind::Wifi, "Wi-Fi")
+            let kind = if p.join("wireless").exists() || p.join("phy80211").exists() {
+                IfKind::Wifi
             } else if fs::read_to_string(p.join("uevent")).is_ok_and(|u| u.lines().any(|l| l.trim() == "DEVTYPE=wwan")) {
-                (IfKind::Cellular, "Cellular")
+                IfKind::Cellular
             } else {
-                (IfKind::Ethernet, "Ethernet")
+                IfKind::Ethernet
             };
+            let name = label(&kind)?;
             let read = |f: &str| fs::read_to_string(p.join(f)).map(|s| s.trim().to_owned()).unwrap_or_default();
             // some drivers (USB tethering) never leave "unknown"; carrier then tells link state
             let up = match read("operstate").as_str() {

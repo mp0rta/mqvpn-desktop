@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 /// Not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use.
 pub const TUN_NAME: &str = "mqvpn-desktop";
+/// The engine's limit on path names (`MQVPN_MAX_PATHS`).
+const MAX_PATHS: usize = 8;
+/// Fixed: no setting changes it.
+pub const RECONNECT_INTERVAL_SEC: i64 = 5;
 
 pub fn settings_path() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("mqvpn-desktop").join("settings.json")
@@ -127,11 +131,11 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     } else {
         (on.map(|i| i.ifname.as_str()).collect(), vec![])
     };
-    // the engine reads `paths` then `backup_paths` and stops at 8 names (MQVPN_MAX_PATHS), under every split;
+    // the engine reads `paths` then `backup_paths` and stops at MAX_PATHS names, under every split;
     // with backups, keep one primary and the backups
-    let keep = if paths.is_empty() { 0 } else { paths.len().min(1.max(8 - backups.len().min(8))) };
+    let keep = if paths.is_empty() { 0 } else { paths.len().min(1.max(MAX_PATHS - backups.len().min(MAX_PATHS))) };
     paths.truncate(keep);
-    backups.truncate(8 - keep);
+    backups.truncate(MAX_PATHS - keep);
     let mut v = json!({
         "mode": "client",
         "server_addr": s.server_addr,
@@ -139,7 +143,7 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
         "insecure": s.insecure,
         "kill_switch": s.kill_switch,
         "reconnect": s.auto_reconnect,
-        "reconnect_interval": 5,
+        "reconnect_interval": RECONNECT_INTERVAL_SEC,
         "scheduler": s.scheduler,
         "redundant": s.redundant,
         // as mqvpn's Android app: bbr2 slows a path after random losses, which can leave it too slow for its full copy
