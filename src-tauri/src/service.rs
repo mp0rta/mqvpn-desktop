@@ -87,9 +87,10 @@ pub fn join_group() {
     let cmd = |prog: &str, args: &[&str]| { let mut c = Command::new(prog); c.args(args).creation_flags(CREATE_NO_WINDOW); c };
     let Some(out) = cmd("whoami", &["/user", "/fo", "csv", "/nh"]).output().ok().filter(|o| o.status.success()) else { return };
     let Some(sid) = sid_from_whoami(&String::from_utf8_lossy(&out.stdout)).filter(|s| valid_sid(s)) else { return };
-    if cmd("powershell", &["-NoProfile", "-Command", &member_check_ps(&sid)]).status().is_ok_and(|s| s.success()) { return; }
+    let ps = powershell_exe(std::env::var("SystemRoot").ok().as_deref());
+    if cmd(&ps, &["-NoProfile", "-Command", &member_check_ps(&sid)]).status().is_ok_and(|s| s.success()) { return; }
     // status ignored: a refused prompt must not be asked again this run
-    let _ = cmd("powershell", &["-NoProfile", "-Command", &add_member_ps(&sid)]).status();
+    let _ = cmd(&ps, &["-NoProfile", "-Command", &add_member_ps(&sid)]).status();
 }
 
 #[cfg(target_os = "macos")]
@@ -110,6 +111,12 @@ fn sid_from_whoami(csv: &str) -> Option<String> {
     Some(csv.trim().rsplit_once(',')?.1.trim_matches('"').to_string())
 }
 
+/// Absolute, not the bare name: a bare name is looked up through the search path.
+#[cfg(any(windows, test))]
+fn powershell_exe(system_root: Option<&str>) -> String {
+    format!(r"{}\System32\WindowsPowerShell\v1.0\powershell.exe", system_root.filter(|r| !r.is_empty()).unwrap_or(r"C:\Windows"))
+}
+
 #[cfg(any(windows, test))]
 fn member_check_ps(sid: &str) -> String {
     format!("if (Get-LocalGroupMember -Group {GROUP} -Member '{sid}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}")
@@ -117,7 +124,7 @@ fn member_check_ps(sid: &str) -> String {
 
 #[cfg(any(windows, test))]
 fn add_member_ps(sid: &str) -> String {
-    format!("Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group {GROUP} -Member {sid}'")
+    format!(r#"Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group {GROUP} -Member {sid}'"#)
 }
 
 /// `groups`: the output of `id -nG`.
@@ -204,7 +211,11 @@ mod tests {
     #[test] fn powershell_lines_carry_only_the_sid() {
         let sid = "S-1-5-21-1-2-3-1001";
         assert_eq!(member_check_ps(sid), "if (Get-LocalGroupMember -Group mqvpn -Member 'S-1-5-21-1-2-3-1001' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }");
-        assert_eq!(add_member_ps(sid), "Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group mqvpn -Member S-1-5-21-1-2-3-1001'");
+        assert_eq!(add_member_ps(sid), r#"Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group mqvpn -Member S-1-5-21-1-2-3-1001'"#);
+    }
+    #[test] fn powershell_exe_is_absolute_under_system_root() {
+        assert_eq!(powershell_exe(Some(r"D:\WINDOWS")), r"D:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe");
+        for missing in [None, Some("")] { assert_eq!(powershell_exe(missing), r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"); }
     }
 
     #[test] fn version_lt_compares_dotted_integers() {
