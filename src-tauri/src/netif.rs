@@ -19,8 +19,10 @@ pub fn list_interfaces() -> Vec<NetInterface> {
             #[cfg(windows)]
             let physical = connector_present(i.index);
             // netdev's is_physical() also requires up+running here, which would drop an unplugged adapter
+            // Only hardware ports macOS itself lists get a friendly name (SystemConfiguration); anpi*, ap1
+            // and llw0 are Ethernet-typed at the BSD level but are not ports a user can pick.
             #[cfg(not(windows))]
-            let physical = !i.is_tun() && !i.is_loopback();
+            let physical = !i.is_tun() && !i.is_loopback() && i.friendly_name.is_some();
             let o = OsIf { name: i.name.clone(), friendly_name: i.friendly_name.clone(), kind, physical, up: i.oper_state == OperState::Up };
             from_os(&o, cfg!(windows))
         })
