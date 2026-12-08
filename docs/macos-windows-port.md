@@ -63,7 +63,7 @@ side or accepted as a limit:
 | Point | Handled by |
 |---|---|
 | macOS warns about `tun_name` on every connect | accepted: the engine's own default name raises the same warning when the key is left out (`src/config.c:1395`, `src/platform/darwin/tun_utun.c:116`), and it only reaches the administrators' log (§8) |
-| macOS socket group is `admin`, so standard accounts are refused | accepted; a macOS message (§5.1). A dedicated group would be an engine change, and it is optional |
+| macOS socket group is `admin`, so standard accounts are refused | by design, not a gap (§5.1): the socket is for people trusted like the machine's owner, and on macOS the existing `admin` group is exactly that. A macOS message tells a standard account |
 | Windows group must exist before the service starts, or the socket allows administrators only | installer order: group first, then the service (§4.3) |
 | Windows refuses an adapter name outside the system code page | accepted (§6) |
 | Windows must not have `C:\ProgramData\mqvpn` created for it | the installer does not touch it (§4.3) |
@@ -291,9 +291,18 @@ A standard account gets `service-denied`, and nothing the app can do fixes
 it short of making the account an administrator. The current message for
 `service-denied` speaks of the `mqvpn` group and signing out, which is
 wrong here. Proposal [new]: on macOS the message reads "Only administrator
-accounts can use mqvpn on this Mac." The alternative is an engine change (a
-dedicated group in `desktop-macos.conf`), which would bring the Linux flow
-to macOS (§9).
+accounts can use mqvpn on this Mac."
+
+Why macOS uses `admin` and the others a dedicated group (mqvpn's decision,
+2026-12-06): the management socket is for people trusted like the
+machine's owner. On a personal Mac the everyday account is a member of
+`admin`, so the existing group already means that and nothing has to be
+created. Linux has no common group that means "owner", so it uses a group
+of its own, like docker or wireshark. On Windows a member of
+Administrators does not connect as one from an app that is not elevated,
+and opening the socket to interactive users would let standard and remote
+users change where traffic goes; hence the local group `mqvpn`. A
+dedicated group on macOS is therefore not planned.
 
 ### 5.2 Windows
 
