@@ -1,19 +1,26 @@
 <script lang="ts">
   import Segmented from '../components/Segmented.svelte';
-  import { pathViews, settingsLocked } from '../derive';
+  import { backupMode, pathViews, settingsLocked, shownRole } from '../derive';
   import { pathIcon } from '../icons';
-  import { app, setRole, simulateDrop } from '../store.svelte';
+  import { app, setShownRole, simulateDrop } from '../store.svelte';
 
   const DEV = import.meta.env.DEV;
   const isOn = $derived(app.conn === 'on');
   const locked = $derived(settingsLocked(app.conn));
+  const backup = $derived(backupMode(app.settings));
 </script>
 
 <div style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 12px">
   <div style="font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -0.3px">Paths</div>
   <div style="font-size: 12.5px; color: var(--t2); line-height: 1.5">
-    <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic. If one
-    connection fails, the others take over. <b style="color: var(--text); font-weight: 600">Off</b> leaves it out.
+    {#if backup}
+      <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic.
+      <b style="color: var(--text); font-weight: 600">Backup</b> stays idle until no Use connection works.
+      <b style="color: var(--text); font-weight: 600">Off</b> leaves it out.
+    {:else}
+      <b style="color: var(--text); font-weight: 600">Use</b> carries your traffic. If one
+      connection fails, the others take over. <b style="color: var(--text); font-weight: 600">Off</b> leaves it out.
+    {/if}
   </div>
   {#each pathViews(app) as p (p.id)}
     <div
@@ -50,7 +57,7 @@
         </div>
       {/if}
       {#if p.avail}
-        <Segmented value={p.role} onchange={(role) => setRole(p.id, role)} disabled={locked} />
+        <Segmented value={shownRole(p, backup)} onchange={(r) => setShownRole(p.id, r)} {backup} disabled={locked} />
       {/if}
     </div>
   {/each}

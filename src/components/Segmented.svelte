@@ -1,12 +1,18 @@
 <script lang="ts">
-  import type { Role } from '../types';
+  import type { ShownRole } from '../types';
 
-  let { value, onchange, disabled = false }: { value: Role; onchange: (r: Role) => void; disabled?: boolean } = $props();
+  let {
+    value,
+    onchange,
+    backup = false,
+    disabled = false,
+  }: { value: ShownRole; onchange: (r: ShownRole) => void; backup?: boolean; disabled?: boolean } = $props();
 
-  const opts: { role: Role; label: string }[] = [
+  const opts = $derived<{ role: ShownRole; label: string }[]>([
     { role: 'use', label: 'Use' },
+    ...(backup ? [{ role: 'backup' as const, label: 'Backup' }] : []),
     { role: 'off', label: 'Off' },
-  ];
+  ]);
 </script>
 
 <div class="seg">

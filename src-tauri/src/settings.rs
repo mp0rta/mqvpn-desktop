@@ -54,15 +54,76 @@ pub fn merge_patch(cur: &AppSettings, patch: Value) -> Result<AppSettings, ApiEr
     if patch.contains_key("dns") && s.dns.parse::<std::net::IpAddr>().is_err() {
         return Err(bad(format!("dns: not an IPv4 or IPv6 address: {}", s.dns)));
     }
+    // checked only when the patch touches the group, so a hand-edited file cannot block unrelated saves
+    let touches = |keys: &[&str]| keys.iter().any(|k| patch.contains_key(*k));
+    if touches(&["scheduler", "redundant", "redundantPorts"]) && s.redundant && parse_redundant_ports(&s.redundant_ports).is_none() {
+        return Err(bad("redundantPorts: Enter ports as a comma-separated list (1-65535)".into()));
+    }
+    if touches(&["reorderEnabled", "reorderPorts"]) && s.reorder_enabled && scan_reorder_ports(&s.reorder_ports).is_empty() {
+        return Err(bad("reorderPorts: Enter at least one valid port".into()));
+    }
     Ok(s)
+}
+
+/// Kotlin's `trim` on mobile (and JS `trim` in derive.ts minus U+FEFF): Unicode White_Space without U+0085.
+fn trim(t: &str) -> &str { t.trim_matches(|c: char| c.is_whitespace() && c != '\u{85}') }
+
+fn port(t: &str) -> Option<u16> { trim(t).parse().ok().filter(|p| *p != 0) }
+
+/// All-or-nothing, as mobile's `DemoSettings.redundantPortsValid`; None = invalid, blank = all UDP.
+pub fn parse_redundant_ports(text: &str) -> Option<Vec<u16>> {
+    let t = trim(text);
+    if t.is_empty() { return Some(vec![]); }
+    let tokens: Vec<&str> = t.split(',').collect();
+    if t.encode_utf16().count() >= 255 || tokens.len() > 16 { return None; }
+    let mut out = vec![];
+    for tok in tokens {
+        let p = port(tok)?;
+        if !out.contains(&p) { out.push(p); }
+    }
+    Some(out)
+}
+
+/// Lenient, as mobile's `ReorderPlan.kt`: bad tokens ignored, first 16 distinct ports kept.
+pub fn scan_reorder_ports(text: &str) -> Vec<u16> {
+    let mut out = vec![];
+    for p in text.split(',').filter_map(port) {
+        if out.len() < 16 && !out.contains(&p) { out.push(p); }
+    }
+    out
+}
+
+pub fn backup_mode(s: &AppSettings) -> bool { !s.redundant && s.scheduler == Scheduler::Failover }
+
+pub fn is_backup(s: &AppSettings, i: &NetInterface) -> bool {
+    s.path_backup.get(&i.ifname).copied().unwrap_or(i.kind == IfKind::Cellular)
 }
 
 pub fn role_of(s: &AppSettings, i: &NetInterface) -> PathRole {
     s.path_roles.get(&i.ifname).cloned().unwrap_or(PathRole::Use)
 }
 
+/// As mobile's `DemoSettings.withRole`: Off leaves the backup flag alone, so switching back on keeps it.
+pub fn with_role(s: &AppSettings, ifname: &str, role: PathRole, backup: Option<bool>) -> AppSettings {
+    let mut next = s.clone();
+    next.path_roles.insert(ifname.to_string(), role);
+    if let Some(b) = backup { next.path_backup.insert(ifname.to_string(), b); }
+    next
+}
+
 pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
-    let paths: Vec<&str> = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off).map(|i| i.ifname.as_str()).collect();
+    let on = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off);
+    let (mut paths, mut backups): (Vec<&str>, Vec<&str>) = if backup_mode(s) {
+        let (b, p): (Vec<_>, Vec<_>) = on.partition(|i| is_backup(s, i));
+        (p.iter().map(|i| i.ifname.as_str()).collect(), b.iter().map(|i| i.ifname.as_str()).collect())
+    } else {
+        (on.map(|i| i.ifname.as_str()).collect(), vec![])
+    };
+    // the engine reads `paths` then `backup_paths` and stops at 8 names (MQVPN_MAX_PATHS), under every split;
+    // with backups, keep one primary and the backups
+    let keep = if paths.is_empty() { 0 } else { paths.len().min(1.max(8 - backups.len().min(8))) };
+    paths.truncate(keep);
+    backups.truncate(8 - keep);
     let mut v = json!({
         "mode": "client",
         "server_addr": s.server_addr,
@@ -80,7 +141,22 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
         "log_level": "info",
         "paths": paths,
     });
+    if !backups.is_empty() { v["backup_paths"] = json!(backups); }
     if s.dns_on { v["dns"] = json!([s.dns]); }
+    let raw = trim(&s.redundant_ports);
+    if s.redundant && !raw.is_empty() {
+        // an invalid stored list goes as typed: the engine refuses it instead of duplicating all UDP
+        v["redundant_ports"] = json!(parse_redundant_ports(raw)
+            .map_or(raw.to_string(), |p| p.iter().map(u16::to_string).collect::<Vec<_>>().join(",")));
+    }
+    if s.reorder_enabled {
+        v["reorder"] = json!({"enabled": true});
+        v["reorder_rules"] = scan_reorder_ports(&s.reorder_ports).iter()
+            .map(|p| json!({"proto": "udp", "port": p, "profile": s.reorder_profile})).collect();
+    }
+    if s.hybrid_enabled { v["hybrid"] = json!({"enabled": true, "tcp": s.hybrid_tcp_mode}); }
+    if s.pmtud { v["pmtud"] = json!(true); }
+    if !s.server_pin.is_empty() { v["pin"] = json!(s.server_pin); }
     let name = s.tls_server_name.trim();
     if !name.is_empty() { v["tls_server_name"] = json!(name); }
     v
@@ -91,6 +167,7 @@ mod tests {
     use super::*;
 
     fn eth(n: &str, up: bool) -> NetInterface { NetInterface{ ifname:n.into(), kind:IfKind::Ethernet, display_name:"Ethernet".into(), network_name:None, up } }
+    fn cell(n: &str) -> NetInterface { NetInterface{ ifname:n.into(), kind:IfKind::Cellular, display_name:"Cellular".into(), network_name:None, up:true } }
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mqvpn-settings-{}-{}", std::process::id(), name));
         let _ = fs::remove_dir_all(&d);
@@ -119,6 +196,11 @@ mod tests {
         assert_eq!(mqvpn_config(&s, &[])["tls_server_name"], json!("vpn.example.com"));
         let s = AppSettings{ tls_server_name:"  ".into(), ..Default::default() };
         assert!(mqvpn_config(&s, &[]).get("tls_server_name").is_none());
+    }
+    #[test] fn pin_only_when_set() {
+        let s = AppSettings{ server_pin:"P".into(), ..Default::default() };
+        assert_eq!(mqvpn_config(&s, &[])["pin"], json!("P"));
+        assert!(mqvpn_config(&AppSettings::default(), &[]).get("pin").is_none());
     }
     #[test] fn dns_omitted_when_off() {
         let s = AppSettings{ dns_on:false, ..Default::default() };
@@ -170,5 +252,91 @@ mod tests {
         for bad in ["dns.google", "fe80::1%eth0", "", " 1.1.1.1"] {
             assert_eq!(merge_patch(&cur, json!({"dns":bad})).unwrap_err().code, ErrorCode::InvalidSettings, "{bad}");
         }
+    }
+
+    #[test] fn redundant_ports_rule() {
+        assert_eq!(parse_redundant_ports(""), Some(vec![]));
+        assert_eq!(parse_redundant_ports(" 4200, 9000,4200 "), Some(vec![4200, 9000]));
+        for bad in ["4200,", "0", "65536", "abc", "4200;9000"] { assert_eq!(parse_redundant_ports(bad), None, "{bad}"); }
+        assert_eq!(parse_redundant_ports(&(1..=17).map(|p| p.to_string()).collect::<Vec<_>>().join(",")), None);
+    }
+    // the same table as `redundantPortsOk` in src/derive.test.ts: keep both in step
+    #[test] fn redundant_ports_shared_vectors() {
+        let list = |ps: Vec<String>| ps.join(",");
+        let n = |k: u16| list((1..=k).map(|p| p.to_string()).collect());
+        let pad = |len: usize| list((0..15).map(|_| "1".to_string()).chain([format!("{:0>w$}", 1, w = len - 30)]).collect());
+        // UTF-16 length under 255, UTF-8 length over it
+        let ideo = format!("1{}{}", "\u{3000}".repeat(200), &n(16)[1..]);
+        assert!(ideo.encode_utf16().count() < 255 && ideo.len() > 255);
+        let cases = [
+            ("".to_string(), true), (" 4200, 9000,4200 ".into(), true), ("+443".into(), true), ("0443".into(), true),
+            ("4200,".into(), false), ("0".into(), false), ("65536".into(), false), ("abc".into(), false), ("4200;9000".into(), false),
+            (n(16), true), (n(17), false), (list(vec!["443".to_string(); 16]), true), (pad(254), true), (pad(255), false),
+            ("4200\u{feff}".into(), false), ("\u{feff}".into(), false), ("\u{85}4200".into(), false),
+            ("\u{a0}4200\u{a0}".into(), true), ("\u{1c}4200\u{1f}".into(), false), (ideo.clone(), true),
+        ];
+        assert_eq!((pad(254).len(), pad(255).len()), (254, 255));
+        for (text, ok) in cases { assert_eq!(parse_redundant_ports(&text).is_some(), ok, "{text:?}"); }
+    }
+    #[test] fn reorder_ports_scan() {
+        assert_eq!(scan_reorder_ports("443, 4500,443,abc,70000"), vec![443, 4500]);
+        assert_eq!(scan_reorder_ports(&(1..=20).map(|p| p.to_string()).collect::<Vec<_>>().join(",")).len(), 16);
+        assert!(scan_reorder_ports("").is_empty());
+        assert_eq!(scan_reorder_ports("4500\u{feff},443"), vec![443]);
+    }
+    #[test] fn config_backup() {
+        let s = AppSettings { scheduler: Scheduler::Failover, ..Default::default() };
+        let v = mqvpn_config(&s, &[eth("eth0", true), cell("wwan0")]);
+        assert_eq!((&v["scheduler"], &v["paths"], &v["backup_paths"]), (&json!("failover"), &json!(["eth0"]), &json!(["wwan0"])));
+        let t = AppSettings { scheduler: Scheduler::Wlb, ..s };
+        let v = mqvpn_config(&t, &[eth("eth0", true), cell("wwan0")]);
+        assert_eq!(v["paths"], json!(["eth0", "wwan0"]));
+        assert!(v.get("backup_paths").is_none());
+        // the engine keeps 8 names in total: the backup must survive
+        let many: Vec<NetInterface> = (0..9).map(|i| eth(&format!("e{i}"), true)).chain([cell("wwan0")]).collect();
+        let v = mqvpn_config(&AppSettings { scheduler: Scheduler::Failover, ..Default::default() }, &many);
+        assert_eq!((v["paths"].as_array().unwrap().len(), &v["backup_paths"]), (7, &json!(["wwan0"])));
+        // (primaries, backups) offered -> kept
+        for (p, b, kp, kb) in [(1, 8, 1, 7), (0, 9, 0, 8), (9, 0, 8, 0), (2, 3, 2, 3)] {
+            let ifs: Vec<NetInterface> = (0..p).map(|i| eth(&format!("e{i}"), true)).chain((0..b).map(|i| cell(&format!("wwan{i}")))).collect();
+            let v = mqvpn_config(&AppSettings { scheduler: Scheduler::Failover, ..Default::default() }, &ifs);
+            let len = |k: &str| v.get(k).and_then(|a| a.as_array()).map_or(0, |a| a.len());
+            assert_eq!((len("paths"), len("backup_paths")), (kp, kb), "{p}+{b}");
+        }
+    }
+    #[test] fn role_keeps_backup() {
+        let w = cell("wwan0");
+        let s = with_role(&AppSettings::default(), "eth0", PathRole::Use, Some(true));
+        let s = with_role(&s, "eth0", PathRole::Off, None);
+        let s = with_role(&s, "eth0", PathRole::Use, None);
+        assert!(is_backup(&s, &eth("eth0", true)), "Off leaves it among the backups");
+        assert_eq!(role_of(&s, &eth("eth0", true)), PathRole::Use);
+        assert!(is_backup(&s, &w));
+        assert!(!is_backup(&with_role(&s, "wwan0", PathRole::Use, Some(false)), &w));
+        // every interface a backup: the engine uses them together
+        let all = with_role(&AppSettings { scheduler: Scheduler::Failover, ..s }, "eth1", PathRole::Use, Some(true));
+        let v = mqvpn_config(&all, &[eth("eth1", true), w]);
+        assert_eq!((&v["paths"], &v["backup_paths"]), (&json!([]), &json!(["eth1", "wwan0"])));
+    }
+    #[test] fn config_features() {
+        let s = AppSettings { reorder_enabled: true, reorder_profile: ReorderProfile::FiberLte, reorder_ports: "443, 4500,443,abc".into(),
+            hybrid_enabled: true, pmtud: true, redundant: true, scheduler: Scheduler::Minrtt, redundant_ports: " 4200, 9000 ".into(), ..Default::default() };
+        let v = mqvpn_config(&s, &[]);
+        assert_eq!(v["reorder"], json!({"enabled": true}));
+        assert_eq!(v["reorder_rules"], json!([{"proto":"udp","port":443,"profile":"fiber_lte"},{"proto":"udp","port":4500,"profile":"fiber_lte"}]));
+        assert_eq!(v["hybrid"], json!({"enabled": true, "tcp": "auto"}));
+        assert_eq!((&v["pmtud"], &v["redundant_ports"]), (&json!(true), &json!("4200,9000")));
+        let bad = AppSettings { redundant_ports: " 4200, x ".into(), ..s };
+        assert_eq!(mqvpn_config(&bad, &[])["redundant_ports"], json!("4200, x"));
+        let off = mqvpn_config(&AppSettings::default(), &[]);
+        for k in ["reorder", "reorder_rules", "hybrid", "pmtud", "redundant_ports", "backup_paths"] { assert!(off.get(k).is_none(), "{k}"); }
+    }
+    #[test] fn patch_validation() {
+        let cur = AppSettings::default();
+        let e = merge_patch(&cur, json!({"redundant": true, "redundantPorts": "x"})).unwrap_err();
+        assert_eq!(e.detail.as_deref(), Some("redundantPorts: Enter ports as a comma-separated list (1-65535)"));
+        let e = merge_patch(&cur, json!({"reorderEnabled": true, "reorderPorts": "abc"})).unwrap_err();
+        assert_eq!(e.detail.as_deref(), Some("reorderPorts: Enter at least one valid port"));
+        assert!(merge_patch(&cur, json!({"redundantPorts": "x"})).is_ok()); // only checked while Redundant is on
     }
 }

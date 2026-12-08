@@ -31,7 +31,16 @@ pub enum Scheduler {
     #[serde(alias = "backup_fec")]
     Wlb,
     Minrtt,
+    Failover,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReorderProfile { CellularBond, FiberLte }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum HybridTcpMode { Auto, Stream, Raw }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +57,7 @@ pub struct NetInterface {
 pub struct PathSnapshot {
     pub ifname: String,
     pub role: PathRole,
+    pub backup: bool,
     pub status: Option<PathStatus>,
     pub was_active: bool,
 }
@@ -73,6 +83,19 @@ pub struct StatsTick {
     pub loss_pct: Option<f64>,
 }
 
+/// `stats.reorder` counters, cumulative for the service's current connection.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReorderStats {
+    pub epoch_ms: i64,
+    pub delivered: u64,
+    pub gap: u64,
+    pub gap_filled: u64,
+    pub gap_timeout: u64,
+    /// None from a service without the member.
+    pub residence_buckets: Option<Vec<u64>>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -81,14 +104,25 @@ pub struct AppSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
     pub insecure: bool,
+    /// server-key pin from a connection link; empty: none
+    pub server_pin: String,
     pub kill_switch: bool,
     pub auto_reconnect: bool,
     pub dns_on: bool,
     pub dns: String,
     pub scheduler: Scheduler,
     pub redundant: bool,
+    pub redundant_ports: String,
+    pub reorder_enabled: bool,
+    pub reorder_profile: ReorderProfile,
+    pub reorder_ports: String,
+    pub hybrid_enabled: bool,
+    pub hybrid_tcp_mode: HybridTcpMode,
+    pub pmtud: bool,
     pub ipv6: bool,
     pub path_roles: BTreeMap<String, PathRole>,
+    /// absent: a backup when cellular (`settings::is_backup`)
+    pub path_backup: BTreeMap<String, bool>,
     pub tray_speed: bool,
 }
 
@@ -99,14 +133,23 @@ impl Default for AppSettings {
             tls_server_name: String::new(),
             auth_key: None,
             insecure: false,
+            server_pin: String::new(),
             kill_switch: true,
             auto_reconnect: true,
             dns_on: true,
             dns: "1.1.1.1".into(),
             scheduler: Scheduler::Wlb,
             redundant: false,
+            redundant_ports: String::new(),
+            reorder_enabled: false,
+            reorder_profile: ReorderProfile::CellularBond,
+            reorder_ports: "443".into(),
+            hybrid_enabled: false,
+            hybrid_tcp_mode: HybridTcpMode::Auto,
+            pmtud: false,
             ipv6: true,
             path_roles: BTreeMap::new(),
+            path_backup: BTreeMap::new(),
             tray_speed: true,
         }
     }
@@ -258,5 +301,9 @@ mod tests {
         assert_eq!(serde_json::to_value(ApiError::new(ErrorCode::ServiceUnavailable, None)).unwrap(),
             json!({"code":"service-unavailable","message":"The mqvpn service isn't running."}));
         assert_eq!(serde_json::to_value(RedundantPayload { paused: true }).unwrap(), json!({"paused":true}));
+        let s: AppSettings = serde_json::from_str(r#"{"pathRoles":{"wwan0":"backup"},"scheduler":"backup_fec","serverAddr":"h:1"}"#).unwrap();
+        assert_eq!(s, AppSettings { server_addr: "h:1".into(), path_roles: [("wwan0".into(), PathRole::Use)].into(), ..Default::default() });
+        assert_eq!(serde_json::to_value(Scheduler::Failover).unwrap(), "failover");
+        assert_eq!(serde_json::from_str::<Scheduler>("\"failover\"").unwrap(), Scheduler::Failover);
     }
 }

@@ -6,7 +6,9 @@ export type ConnPhase = 'contacting' | 'authenticating' | 'tunnelSetup';
 export type PathRole = 'use' | 'off';
 export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed';
 export type IfKind = 'wifi' | 'cellular' | 'ethernet' | 'other';
-export type Scheduler = 'wlb' | 'minrtt';
+export type Scheduler = 'wlb' | 'minrtt' | 'failover';
+export type ReorderProfile = 'cellular_bond' | 'fiber_lte';
+export type HybridTcpMode = 'auto' | 'stream' | 'raw';
 
 export interface NetInterface {
   ifname: string;
@@ -21,6 +23,7 @@ export interface PathSnapshot {
   role: PathRole;
   status: PathStatus | null;
   wasActive: boolean; // carried traffic this session (backend-owned)
+  backup: boolean; // a backup under the Backup split
 }
 
 export interface StatsTick {
@@ -32,6 +35,17 @@ export interface StatsTick {
   totalTxBytes: number;
   latencyMs: number | null;
   lossPct: number | null;
+}
+
+/** §5 / §9.6: the service's cumulative `stats.reorder` counters for the current connection. */
+export interface ReorderStats {
+  epochMs: number;
+  delivered: number;
+  gap: number;
+  gapFilled: number;
+  gapTimeout: number;
+  /** 12 cumulative wait-histogram counts; null from a service without them. */
+  residenceBuckets: number[] | null;
 }
 
 export type ErrorCode =
@@ -79,6 +93,16 @@ export interface ReconnectPendingEvent {
   attempt: number;
 }
 
+/** parse_link's result; goes only to the settings form (it carries the key). */
+export interface ParsedLink {
+  serverAddr: string;
+  authKey: string;
+  serverPin: string; // '' when the link has no pin
+}
+
+/** parse_link's error (a bare string, not an ApiError). */
+export type LinkReject = 'invalid' | 'unusableKey';
+
 export interface AppSettings {
   serverAddr: string;
   tlsServerName: string; // '' = verify against serverAddr's host
@@ -92,7 +116,16 @@ export interface AppSettings {
   redundant: boolean;
   ipv6: boolean;
   traySpeed: boolean; // ↓↑ Mbps beside the tray icon; tray only, not in the mqvpn config
+  redundantPorts: string; // '' = all UDP
+  reorderEnabled: boolean;
+  reorderProfile: ReorderProfile;
+  reorderPorts: string;
+  hybridEnabled: boolean;
+  hybridTcpMode: HybridTcpMode;
+  pmtud: boolean;
+  serverPin: string; // '' = none; from a connection link
   pathRoles: Record<string, PathRole>;
+  pathBackup: Record<string, boolean>; // ifname → backup; absent = cellular
 }
 
 export interface EngineMessage {

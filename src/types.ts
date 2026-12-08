@@ -1,7 +1,10 @@
-import type { ConnState, EngineMessage, PathStatus, Scheduler, SchedulerStatus } from './api';
+import type { ConnState, EngineMessage, HybridTcpMode, PathStatus, ReorderProfile, ReorderStats, Scheduler, SchedulerStatus } from './api';
+import type { ReorderHist } from './reorder';
 
 export type { ConnState, PathStatus, Scheduler };
 export type Role = 'use' | 'off';
+/** Role as Paths shows it: Backup only under the Backup split. */
+export type ShownRole = 'use' | 'backup' | 'off';
 export type Screen = 'home' | 'paths' | 'stats' | 'settings';
 export type BannerKind = 'warn' | 'ok' | 'error';
 export type PathKind = 'wifi' | 'cell' | 'eth';
@@ -19,6 +22,8 @@ export interface Path {
   status: PathStatus | null;
   /** Was ok (active) at some point this session — gates the degraded rule. */
   wasActive: boolean;
+  /** A backup under the Backup split (backend-owned). */
+  backup: boolean;
   /** Nominal capacity in Mbps driving the demo traffic simulation. */
   base: number;
   rate: number;
@@ -46,7 +51,20 @@ export interface Settings {
   redundant: boolean;
   ipv6: boolean;
   traySpeed: boolean;
+  redundantPorts: string;
+  reorderEnabled: boolean;
+  reorderProfile: ReorderProfile;
+  reorderPorts: string;
+  hybridEnabled: boolean;
+  hybridTcpMode: HybridTcpMode;
+  pmtud: boolean;
+  serverPin: string;
 }
+
+/** The connection-link dialog. Never holds the key: the parsed link stays in the store. */
+export type LinkPrompt =
+  | { kind: 'confirm'; server: string; pinned: boolean; busy: boolean; error: string | null }
+  | { kind: 'rejected'; message: string };
 
 export interface AppState {
   screen: Screen;
@@ -65,12 +83,15 @@ export interface AppState {
   totUl: number;
   latency: number | null;
   loss: number | null;
+  /** `reorder-stats` of this session: the chart history and the last counters (null = none yet). */
+  reorder: { hist: ReorderHist; last: ReorderStats | null };
   mqvpnVersion: string | null;
   messages: EngineMessage[];
   serverScheduler: SchedulerStatus | null;
   paths: Path[];
   settings: Settings;
   keyShown: boolean;
+  linkPrompt: LinkPrompt | null;
   advOpen: boolean;
   msgsOpen: boolean;
 }
