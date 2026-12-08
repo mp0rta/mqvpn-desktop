@@ -38,7 +38,6 @@ export interface Settings {
   tlsServerName: string;
   authKey: string;
   insecure: boolean;
-  serverPin: string;
   killSwitch: boolean;
   autoReconnect: boolean;
   dnsOn: boolean;

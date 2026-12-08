@@ -1,7 +1,7 @@
 <script lang="ts">
   import Toggle from '../components/Toggle.svelte';
   import { fmtClock, schedulerApplied, settingsLocked } from '../derive';
-  import { app, pasteLink, rerunSetup, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
+  import { app, rerunSetup, setSettings, toggleAdv, toggleKeyShown, toggleMsgs } from '../store.svelte';
   import type { Settings } from '../types';
 
   const s = $derived(app.settings);
@@ -126,38 +126,14 @@
           oninput={(e) => setSettings({ authKey: e.currentTarget.value })}
         />
       </div>
-      {#if s.serverPin}
-        <div style="display: flex; align-items: center; gap: 12px; padding: 11px 0">
-          <div style="flex: 1; font-size: 13px; color: var(--text)">Server key pinned</div>
-          <button
-            class="btn-text"
-            disabled={locked}
-            onclick={() => setSettings({ serverPin: '' })}
-            style="color: var(--accent); font-size: 12px; padding: 0"
-            style:opacity={locked ? 0.4 : 1}
-          >
-            Remove
-          </button>
-        </div>
-      {:else}
-        {@render toggleRow(
-          'Trust self-signed certificate',
-          'Only for test servers you own',
-          s.insecure,
-          () => setSettings({ insecure: !s.insecure }),
-          true,
-        )}
-      {/if}
+      {@render toggleRow(
+        'Trust self-signed certificate',
+        'Only for test servers you own',
+        s.insecure,
+        () => setSettings({ insecure: !s.insecure }),
+        true,
+      )}
     </div>
-    <button
-      class="btn-text"
-      disabled={locked}
-      onclick={pasteLink}
-      style="align-self: flex-start; color: var(--accent); font-size: 13px; padding: 2px 0"
-      style:opacity={locked ? 0.4 : 1}
-    >
-      Paste connection link
-    </button>
   </div>
 
   <div style="display: flex; flex-direction: column; gap: 7px">

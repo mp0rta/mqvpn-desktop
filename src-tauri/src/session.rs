@@ -261,25 +261,6 @@ pub fn get_settings(b: State<'_, Backend>) -> AppSettings {
     b.core().settings.clone()
 }
 
-/// The server part of the mqvpn:// link on the clipboard, as a settings patch; nothing is saved here.
-#[tauri::command(async)]
-pub fn paste_link(app: AppHandle) -> Result<serde_json::Value, ApiError> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-    let text = app.clipboard().read_text().unwrap_or_default();
-    link_patch(&text)
-}
-
-fn link_patch(text: &str) -> Result<serde_json::Value, ApiError> {
-    use crate::link::{parse, LinkError};
-    let l = parse(text.trim()).map_err(|e| {
-        let mut err = ApiError::new(ErrorCode::InvalidLink, None);
-        if e == LinkError::UnusableKey { err.message = "This link's access key can't be used in the app".into(); }
-        err
-    })?;
-    // as the mobile apps: address, key and pin replace the server's; certificate checks go back to strict
-    Ok(serde_json::json!({ "serverAddr": l.server_addr(), "authKey": l.auth_key, "serverPin": l.pin, "insecure": false, "tlsServerName": "" }))
-}
-
 #[tauri::command(async)]
 pub fn save_settings(app: AppHandle, b: State<'_, Backend>, patch: serde_json::Value) -> Result<AppSettings, ApiError> {
     let mut core = b.core();
@@ -618,15 +599,6 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use std::sync::mpsc;
-
-    #[test] fn a_pasted_link_becomes_a_server_patch() {
-        let pin = "A".repeat(43);
-        assert_eq!(link_patch(&format!("  mqvpn://vpn.example.com?key=k%20y&pin={pin}\n")).unwrap(),
-            json!({"serverAddr": "vpn.example.com:443", "authKey": "k y", "serverPin": pin, "insecure": false, "tlsServerName": ""}));
-        let e = link_patch("hello").unwrap_err();
-        assert_eq!((e.code, e.message.as_str()), (ErrorCode::InvalidLink, "This is not a valid mqvpn link"));
-        assert_eq!(link_patch("mqvpn://h?key=%20k").unwrap_err().message, "This link's access key can't be used in the app");
-    }
 
     struct Rig { w: Worker, core: Core, mono: u64 }
 

@@ -66,7 +66,6 @@ export const cmd = {
   connect: () => invoke<void>('connect'),
   disconnect: () => invoke<void>('disconnect'),
   setPathRole: (ifname: string, role: PathRole) => invoke<void>('set_path_role', { ifname, role }),
-  pasteLink: () => invoke<Partial<AppSettings>>('paste_link'),
   // chained so patches reach the backend in call order; a failed save doesn't block later ones
   saveSettings: (patch: Partial<AppSettings>): Promise<AppSettings> => {
     const p = chain.then(() => invoke<AppSettings>('save_settings', { patch }));
