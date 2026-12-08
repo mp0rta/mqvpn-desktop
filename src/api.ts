@@ -36,6 +36,7 @@ export interface StatsTick {
 
 export type ErrorCode =
   | 'invalid-settings'
+  | 'invalid-link'
   | 'service-unavailable'
   | 'service-denied'
   | 'unreachable'
@@ -84,6 +85,7 @@ export interface AppSettings {
   tlsServerName: string; // '' = verify against serverAddr's host
   authKey?: string; // only present in get_settings responses
   insecure: boolean;
+  serverPin: string; // from a connection link; '' = none
   killSwitch: boolean;
   autoReconnect: boolean;
   dnsOn: boolean;

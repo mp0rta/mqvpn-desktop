@@ -81,6 +81,7 @@ pub struct AppSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_key: Option<String>,
     pub insecure: bool,
+    pub server_pin: String, // from a connection link; "" = none. Never together with insecure
     pub kill_switch: bool,
     pub auto_reconnect: bool,
     pub dns_on: bool,
@@ -99,6 +100,7 @@ impl Default for AppSettings {
             tls_server_name: String::new(),
             auth_key: None,
             insecure: false,
+            server_pin: String::new(),
             kill_switch: true,
             auto_reconnect: true,
             dns_on: true,
@@ -196,6 +198,7 @@ pub struct ReconnectPayload {
 #[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
     InvalidSettings,
+    InvalidLink,
     ServiceUnavailable,
     ServiceDenied,
     Unreachable,
@@ -220,6 +223,7 @@ impl ApiError {
         use ErrorCode::*;
         let message = match code {
             InvalidSettings => "Server address and access key are required.",
+            InvalidLink => "This is not a valid mqvpn link",
             ServiceUnavailable => "The mqvpn service isn't running.",
             ServiceDenied => denied_message(std::env::consts::OS == "macos"),
             Unreachable => "Can't reach the server. Check the address and your connection.",

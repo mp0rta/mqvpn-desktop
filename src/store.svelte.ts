@@ -20,6 +20,7 @@ const DEFAULT_SETTINGS: Settings = {
   tlsServerName: '',
   authKey: 'mPyVpoQWcp5gr404xvS1',
   insecure: true,
+  serverPin: '',
   killSwitch: true,
   autoReconnect: true,
   dnsOn: true,
@@ -274,6 +275,11 @@ export function setRole(id: string, role: Role) {
 export function setSettings(patch: Partial<Settings>) {
   app.settings = { ...app.settings, ...patch };
   if (REAL) cmd.saveSettings(patch).catch(errorBanner);
+}
+
+// The mqvpn:// link on the clipboard replaces the server part of the settings (as the mobile apps).
+export function pasteLink() {
+  if (REAL) cmd.pasteLink().then(setSettings, errorBanner);
 }
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);

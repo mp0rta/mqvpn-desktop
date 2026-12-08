@@ -57,6 +57,11 @@ pub fn merge_patch(cur: &AppSettings, patch: Value) -> Result<AppSettings, ApiEr
     if patch.contains_key("dns") && s.dns.parse::<std::net::IpAddr>().is_err() {
         return Err(bad(format!("dns: not an IPv4 or IPv6 address: {}", s.dns)));
     }
+    if !s.server_pin.is_empty() {
+        if !crate::link::pin_valid(&s.server_pin) { return Err(bad("serverPin: not a server key pin".into())); }
+        // the engine lets insecure win over the pin: a pinned server must never go unchecked
+        if s.insecure { return Err(bad("insecure: cannot be used with a pinned server".into())); }
+    }
     Ok(s)
 }
 
@@ -86,6 +91,7 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
     if s.dns_on { v["dns"] = json!([s.dns]); }
     let name = s.tls_server_name.trim();
     if !name.is_empty() { v["tls_server_name"] = json!(name); }
+    if !s.server_pin.is_empty() { v["pin"] = json!(s.server_pin); }
     v
 }
 
@@ -122,6 +128,15 @@ mod tests {
         let s = AppSettings{ redundant:true, scheduler:Scheduler::Minrtt, ..Default::default() };
         let v = mqvpn_config(&s, &[]);
         assert_eq!((&v["redundant"], &v["scheduler"], &v["cc"]), (&json!(true), &json!("minrtt"), &json!("bbr")));
+    }
+    #[test] fn pin_goes_to_the_config_and_never_with_insecure() {
+        let pin = "A".repeat(43);
+        let s = merge_patch(&AppSettings::default(), json!({"serverPin": pin})).unwrap();
+        assert_eq!(mqvpn_config(&s, &[])["pin"], json!(pin));
+        assert!(mqvpn_config(&AppSettings::default(), &[]).get("pin").is_none());
+        assert!(merge_patch(&s, json!({"insecure": true})).is_err());
+        assert!(merge_patch(&AppSettings::default(), json!({"serverPin": "short"})).is_err());
+        assert!(merge_patch(&s, json!({"serverPin": "", "insecure": true})).is_ok());
     }
     #[test] fn tls_server_name_only_when_set() {
         let s = AppSettings{ tls_server_name:" vpn.example.com ".into(), ..Default::default() };

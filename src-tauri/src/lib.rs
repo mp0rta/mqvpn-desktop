@@ -2,6 +2,7 @@
 // and bridges it to the frontend via the commands (§4) and events (§5) in `session`.
 mod cmp;
 mod engine;
+mod link;
 mod core;
 mod counters;
 mod model;
@@ -23,6 +24,7 @@ pub fn run() {
     }
     tauri::Builder::default()
         // first, as the plugin asks: a second start only shows the running app's window and exits
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_window(app)))
         .manage(session::Backend::start())
         .setup(|app| {
@@ -53,6 +55,7 @@ pub fn run() {
             session::set_path_role,
             session::get_settings,
             session::save_settings,
+            session::paste_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

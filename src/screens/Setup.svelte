@@ -3,7 +3,7 @@
   import Toggle from '../components/Toggle.svelte';
   import { pathViews } from '../derive';
   import { mqvpnMark, pathIcon } from '../icons';
-  import { app, finishSetup, obBack, obNext, setRole, setSettings, toggleKeyShown } from '../store.svelte';
+  import { app, finishSetup, obBack, obNext, pasteLink, setRole, setSettings, toggleKeyShown } from '../store.svelte';
 
   const s = $derived(app.settings);
   const step = $derived(app.obStep);
@@ -82,16 +82,26 @@
           {app.keyShown ? 'Hide' : 'Show'}
         </button>
       </div>
+      <button class="btn-text" onclick={pasteLink} style="align-self: flex-start; color: var(--accent); font-size: 13px; padding: 2px 0">
+        Paste connection link
+      </button>
       <div
         style="display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: 10px; padding: 11px 14px"
       >
-        <div style="flex: 1">
-          <div style="font-size: 13px; color: var(--text)">Trust self-signed certificate</div>
-          <div style="font-size: 11px; color: var(--t2); margin-top: 2px; line-height: 1.4">
-            Only for test servers you own. Turn off once your server has a real certificate.
+        {#if s.serverPin}
+          <div style="flex: 1; font-size: 13px; color: var(--text)">Server key pinned</div>
+          <button class="btn-text" onclick={() => setSettings({ serverPin: '' })} style="color: var(--accent); font-size: 12px; padding: 0">
+            Remove
+          </button>
+        {:else}
+          <div style="flex: 1">
+            <div style="font-size: 13px; color: var(--text)">Trust self-signed certificate</div>
+            <div style="font-size: 11px; color: var(--t2); margin-top: 2px; line-height: 1.4">
+              Only for test servers you own. Turn off once your server has a real certificate.
+            </div>
           </div>
-        </div>
-        <Toggle on={s.insecure} onclick={() => setSettings({ insecure: !s.insecure })} label="Trust self-signed certificate" />
+          <Toggle on={s.insecure} onclick={() => setSettings({ insecure: !s.insecure })} label="Trust self-signed certificate" />
+        {/if}
       </div>
     </div>
     <div style="display: flex; gap: 10px">

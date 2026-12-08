@@ -1,4 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev12)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev13)
 
 Status: **draft for review** · Target: M2 (resident service integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
@@ -6,6 +6,14 @@ Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.m
 lists).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev12 → rev13 (connection links, as the mobile apps, 2026-12-09):
+- §3/§8: `AppSettings.serverPin` — the server public-key pin a link carries
+  (43 base64url characters, `""` = none), sent as `pin`. `save_settings`
+  refuses a malformed pin and `insecure: true` together with a pin.
+- §4: `paste_link` reads the clipboard and returns the server part of an
+  `mqvpn://` link as a settings patch; the frontend saves it with
+  `save_settings`. §7: `invalid-link`.
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.1 / §7: the watchdog measures the age of the oldest unanswered request
@@ -313,6 +321,7 @@ export interface AppSettings {
   tlsServerName: string;     // "" = verify against serverAddr's host
   authKey?: string;          // ONLY present in get_settings responses (§4)
   insecure: boolean;
+  serverPin: string;         // "" = none; set by a connection link (§4 paste_link)
   killSwitch: boolean;
   autoReconnect: boolean;    // reconnect_interval fixed at 5 s (UI copy says so)
   dnsOn: boolean;
@@ -383,6 +392,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
 | `set_path_role` | `{ ifname, role }` | `()` | Persists the desired role; applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
+| `paste_link` | — | `Partial<AppSettings>` | Reads the clipboard text, trims it and parses it as an `mqvpn://` link by the engine's rules (`mqvpn_link_parse`). Returns `{ serverAddr, authKey, serverPin, insecure: false, tlsServerName: "" }` — the server part only, as the mobile apps apply a link; nothing is saved. Anything else on the clipboard: `ApiError{ code: 'invalid-link' }`. |
 | `save_settings` | `{ patch: Partial<AppSettings> }` | `AppSettings` | Merge-write to the settings store (§8). Returns effective settings (`authKey` absent). Fields apply at next connect (§8); a live session is never disturbed. |
 
 `set_path_role` behavior: the role is persisted and reflected in
@@ -511,6 +521,7 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 | `engine` | every other session `last_error.code`; a `session.connect` error other than `1002`/`1015` | "The VPN engine hit an internal error." |
 | `ipc-lost` | socket EOF, read or write error; a request unanswered for 60 s | "Lost contact with the VPN engine." |
 | `config-io` | settings write failed | "Couldn't save settings." |
+| `invalid-link` | `paste_link`: the clipboard holds no valid link | "This is not a valid mqvpn link"; "This link's access key can't be used in the app" when the key is not text or has surrounding whitespace |
 
 `conn: 'error'` means only that the service cannot be reached: its error is
 always `service-unavailable`, `service-denied` or `ipc-lost`. A session that
@@ -543,6 +554,7 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `tlsServerName` | `""` | `tls_server_name`, trimmed, present iff non-empty — the name the certificate is checked against (and SNI); empty means `serverAddr`'s host |
 | `authKey` | — (setup) | `auth_key` |
 | `insecure` | `false`* | `insecure` |
+| `serverPin` | `""` | `pin`, present iff non-empty. `save_settings` refuses (`invalid-settings`) a value that is not 43 characters of canonical base64url, and `insecure: true` while a pin is set: the engine lets `insecure` win, which would leave a pinned server unchecked |
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn`; `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address literal (`invalid-settings`) |
