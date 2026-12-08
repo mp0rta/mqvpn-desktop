@@ -79,6 +79,7 @@ pub fn view(status_result: &Value) -> Option<EngineView> {
         },
         redundant_paused: status_result["multipath"]["redundant_paused"] == true,
         sample: Sample { rx_bytes: n("rx_bytes"), tx_bytes: n("tx_bytes"), dgram_sent: n("dgram_sent"), dgram_lost: n("dgram_lost"), paths: path_samples },
+        idle: s["state"] == "closed",
     })
 }
 
@@ -274,6 +275,12 @@ mod tests {
         assert_eq!(v.paths, vec![("eth0".to_string(), PathStatus::Active), ("wlan0".to_string(), PathStatus::Pending)]);
         assert_eq!(v.sample.paths.iter().map(|p| (p.ifname.as_str(), p.active)).collect::<Vec<_>>(),
             [("", true), ("eth0", false), ("eth0", true), ("wlan0", false)]);
+    }
+
+    #[test] fn idle_is_the_literal_closed_state() {
+        let status = |s: &str| status_with(|v| v["session"]["state"] = json!(s));
+        assert!(view(&status("closed")).unwrap().idle);
+        for s in ["starting", "connecting", "connected", "reconnecting"] { assert!(!view(&status(s)).unwrap().idle, "{s}"); }
     }
 
     #[test]

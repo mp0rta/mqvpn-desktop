@@ -7,7 +7,8 @@ use crate::{netif, settings};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -46,13 +47,33 @@ impl Backend {
         thread::spawn(move || {
             let b = app.state::<Backend>();
             // once per run: a refused prompt must not come back at every attach attempt
-            let asked = AtomicBool::new(false);
+            let (asked, installed, upgraded) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+            let dir = app.path().resource_dir().ok();
+            let install = || if let Some(d) = dir.clone() { thread::spawn(move || service::install_service(&d)); };
             let open = || service::open().inspect_err(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied && !asked.swap(true, Ordering::Relaxed) {
                     thread::spawn(service::join_group);
                 }
+                if service::MACOS && service::fresh_install_due(e.kind(), Path::new(service::LAUNCHD_PLIST).exists())
+                    && !installed.swap(true, Ordering::Relaxed) {
+                    install();
+                }
             });
-            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs));
+            let judged = Cell::new(false);
+            // called under the core lock with that core: must not lock it again
+            let emit = |c: &Core, outs| {
+                emit_all(&app, outs);
+                if !service::MACOS { return; }
+                let mut j = judged.get();
+                let first = service::first_status(&mut j, c.idle_after_attach());
+                judged.set(j);
+                let Some(idle) = first else { return };
+                let running = c.snapshot().backend.mqvpn_version.unwrap_or_default();
+                if service::upgrade_due(&running, service::ENGINE_VERSION, idle) && !upgraded.swap(true, Ordering::Relaxed) {
+                    install();
+                }
+            };
+            run(rx, tx, &b.core, open, emit);
         });
     }
 
@@ -105,7 +126,7 @@ pub(crate) fn now_ms() -> i64 {
 
 /// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§5).
 /// The core lock is held only for a `Core` call and its emit, never across I/O or the scan.
-fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(Vec<Out>)) {
+fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(&Core, Vec<Out>)) {
     let t0 = Instant::now();
     let mono = || t0.elapsed().as_millis() as u64;
     let lock = || core.lock().unwrap_or_else(PoisonError::into_inner);
@@ -117,7 +138,8 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
         if mono() >= next_scan {
             let ifs = netif::list_interfaces();
             let mut c = lock();
-            emit(c.on_interfaces(ifs));
+            let outs = c.on_interfaces(ifs);
+            emit(&c, outs);
             next_scan = mono() + w.idle_ms(&c);
         }
         let wait = w.deadline().min(next_scan).saturating_sub(mono());
@@ -132,7 +154,7 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
             let s = {
                 let mut c = lock();
                 let mut s = w.step(&mut c, e, mono(), now_ms());
-                emit(std::mem::take(&mut s.outs));
+                emit(&c, std::mem::take(&mut s.outs));
                 s
             };
             if let Some(r) = fresh.take() {
@@ -1194,7 +1216,7 @@ mod tests {
         let (out_tx, out_rx) = mpsc::channel::<Vec<Out>>();
         let worker = {
             let (tx, path, core) = (tx.clone(), path.clone(), core.clone());
-            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap()))
+            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |_, outs| out_tx.send(outs).unwrap()))
         };
         let mut outs = vec![];
         // waits on emits, at most `limit`, until `done` holds

@@ -641,6 +641,13 @@ signals and never waits on the UI.
    account (by SID) to the local group `mqvpn` through a UAC prompt, unless
    it already is a member. Administrator accounts need this too: the app is
    not elevated.
+   macOS: the first time in an app run that opening the endpoint fails for a
+   reason other than permission and no LaunchDaemon plist exists, the
+   backend runs the bundled install script through the system's
+   administrator prompt. After an attach whose first status shows no
+   session, a service older than the bundled engine is replaced the same
+   way. Refusing either prompt leaves things as they are until the app
+   restarts.
 1. Open the endpoint (§9.1) and send `system.hello`. The result must carry
    `instance_id` and the capability `session`, else `service-unavailable`.
    On success the core is linked: `backend-info` with `ipc: 'cmp'` and the

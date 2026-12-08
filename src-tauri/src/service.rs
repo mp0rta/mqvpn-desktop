@@ -124,6 +124,55 @@ fn add_member_ps(sid: &str) -> String {
 #[cfg(any(target_os = "linux", test))]
 fn is_member(groups: &str) -> bool { groups.split_whitespace().any(|g| g == GROUP) }
 
+pub const MACOS: bool = cfg!(target_os = "macos");
+/// The engine bundled with the app (`scripts/engine-pin`).
+pub const ENGINE_VERSION: &str = env!("MQVPN_ENGINE_VERSION");
+pub const LAUNCHD_PLIST: &str = "/Library/LaunchDaemons/dev.mp0rta.mqvpn.client.plist";
+
+/// Only plain `x.y.z` on both sides compares; anything else is never lower.
+pub fn version_lt(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> Option<(u64, u64, u64)> {
+        let mut it = s.split('.').map(|p| p.parse::<u64>().ok());
+        let v = (it.next()??, it.next()??, it.next()??);
+        it.next().is_none().then_some(v)
+    };
+    matches!((parse(a), parse(b)), (Some(a), Some(b)) if a < b)
+}
+
+/// PermissionDenied means a service is there and this account may not use it.
+pub fn fresh_install_due(kind: io::ErrorKind, plist_exists: bool) -> bool {
+    !plist_exists && kind != io::ErrorKind::PermissionDenied
+}
+
+pub fn upgrade_due(running: &str, bundled: &str, idle: bool) -> bool { idle && version_lt(running, bundled) }
+
+/// `idle`: `Core::idle_after_attach`. Some only for the first status of each attach.
+pub fn first_status(judged: &mut bool, idle: Option<bool>) -> Option<bool> {
+    match idle {
+        None => { *judged = false; None }
+        Some(i) => (!std::mem::replace(judged, true)).then_some(i),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn osascript_source(script: &Path, dir: &Path) -> String {
+    let lit = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
+    format!("do shell script (quoted form of {}) & \" \" & (quoted form of {}) with prompt \"mqvpn needs to install its background service.\" with administrator privileges", lit(script), lit(dir))
+}
+
+/// Installs or replaces the LaunchDaemon from the bundled engine through the administrator prompt.
+#[cfg(target_os = "macos")]
+pub fn install_service(resource_dir: &Path) {
+    let dir = resource_dir.join("engine");
+    let script = dir.join("install-service.sh");
+    if !script.exists() { return; } // a dev build without the bundle
+    // status ignored: a refused prompt must not be asked again this run
+    let _ = std::process::Command::new("osascript").args(["-e", &osascript_source(&script, &dir)]).status();
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn install_service(_resource_dir: &Path) {}
+
 /// PermissionDenied is the socket's group check; anything else means no service is listening.
 pub fn open_error(e: &io::Error) -> ApiError {
     let code = if e.kind() == io::ErrorKind::PermissionDenied { ErrorCode::ServiceDenied } else { ErrorCode::ServiceUnavailable };
@@ -156,6 +205,40 @@ mod tests {
         let sid = "S-1-5-21-1-2-3-1001";
         assert_eq!(member_check_ps(sid), "if (Get-LocalGroupMember -Group mqvpn -Member 'S-1-5-21-1-2-3-1001' -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }");
         assert_eq!(add_member_ps(sid), "Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-Command','Add-LocalGroupMember -Group mqvpn -Member S-1-5-21-1-2-3-1001'");
+    }
+
+    #[test] fn version_lt_compares_dotted_integers() {
+        assert!(version_lt("0.21.0", "0.22.0"));
+        assert!(version_lt("0.22.0", "0.22.1"));
+        assert!(version_lt("0.9.0", "0.10.0"));
+        assert!(!version_lt("0.22.0", "0.22.0"));
+        assert!(!version_lt("0.23.0", "0.22.0"));
+        for odd in ["", "abc", "0.22.0-beta1", "0.22"] { assert!(!version_lt(odd, "0.22.0"), "{odd}"); assert!(!version_lt("0.21.0", odd), "{odd}"); }
+    }
+    #[test] fn fresh_install_due_only_without_a_plist_and_not_when_denied() {
+        use io::ErrorKind::*;
+        assert!(fresh_install_due(NotFound, false));
+        assert!(fresh_install_due(ConnectionRefused, false));
+        assert!(!fresh_install_due(NotFound, true));          // installed but not running: show the error
+        assert!(!fresh_install_due(PermissionDenied, false)); // a service is there; this account may not use it
+    }
+    #[test] fn first_status_judges_each_attach_once() {
+        let mut j = false;
+        assert_eq!(first_status(&mut j, None), None);
+        assert_eq!(first_status(&mut j, Some(false)), Some(false)); // first status of this attach: a session is live
+        assert_eq!(first_status(&mut j, Some(true)), None);         // it ended later: not judged again
+        assert_eq!(first_status(&mut j, None), None);               // detached
+        assert_eq!(first_status(&mut j, Some(true)), Some(true));   // next attach
+    }
+    #[test] fn upgrade_due_needs_a_lower_version_and_no_session() {
+        assert!(upgrade_due("0.21.0", "0.22.0", true));
+        assert!(!upgrade_due("0.21.0", "0.22.0", false));
+        assert!(!upgrade_due("0.22.0", "0.22.0", true));
+        assert!(!upgrade_due("", "0.22.0", true));
+    }
+    #[test] fn osascript_source_quotes_paths() {
+        let s = osascript_source(Path::new("/Applications/my \"app\".app/Contents/Resources/engine/install-service.sh"), Path::new("/Applications/my \"app\".app/Contents/Resources/engine"));
+        assert_eq!(s, "do shell script (quoted form of \"/Applications/my \\\"app\\\".app/Contents/Resources/engine/install-service.sh\") & \" \" & (quoted form of \"/Applications/my \\\"app\\\".app/Contents/Resources/engine\") with prompt \"mqvpn needs to install its background service.\" with administrator privileges");
     }
 
     fn sock(name: &str) -> PathBuf {
