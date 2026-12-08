@@ -14,7 +14,12 @@ pub fn settings_path() -> PathBuf {
 }
 
 pub fn load(path: &Path) -> AppSettings {
-    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let Ok(bytes) = fs::read(path) else { return AppSettings::default() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        // kept as `.bad`: the next save would otherwise overwrite the server address and key
+        let _ = fs::rename(path, path.with_extension("json.bad"));
+        AppSettings::default()
+    })
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -227,12 +232,19 @@ mod tests {
         }
     }
     #[test] fn corrupt_file_loads_defaults() {
-        let d = tmp("corrupt"); let p = d.join("settings.json");
+        let d = tmp("corrupt"); let p = d.join("settings.json"); let bad = d.join("settings.json.bad");
         assert_eq!(load(&p), AppSettings::default()); // missing
+        assert!(!bad.exists());
         fs::write(&p, "{not json").unwrap();
         assert_eq!(load(&p), AppSettings::default());
+        assert!(!p.exists());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{not json");
+        fs::write(&p, r#"{"serverAddr":5}"#).unwrap(); // a known key of the wrong type
+        assert_eq!(load(&p), AppSettings::default());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), r#"{"serverAddr":5}"#, "replaces the older copy");
         fs::write(&p, r#"{"dns":"9.9.9.9","bogus":1}"#).unwrap();
         assert_eq!(load(&p), AppSettings{ dns:"9.9.9.9".into(), ..Default::default() });
+        assert!(p.exists());
         fs::remove_dir_all(d).unwrap();
     }
     #[test] fn save_is_0600_and_roundtrips() {

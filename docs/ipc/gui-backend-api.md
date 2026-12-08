@@ -592,7 +592,9 @@ One persisted store, backend-owned:
 - macOS: `~/Library/Application Support/mqvpn-desktop/settings.json`
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
-It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). GUI-only state
+It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). A file
+that does not parse is renamed to `settings.json.bad` (replacing an older
+one) and the defaults load, so the next save does not overwrite it. GUI-only state
 (theme, setupDone) stays in the frontend's `localStorage`: no §4 command
 carries it. The mqvpn client config is a **JSON object generated at
 `connect` time** from `AppSettings` and sent as the `config` member of
