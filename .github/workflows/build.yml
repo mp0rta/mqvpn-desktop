@@ -64,6 +64,29 @@ jobs:
         shell: bash
         run: sh scripts/fetch-engine.sh ${{ matrix.target }}
       - run: npm run tauri build -- ${{ matrix.config }}
+      # a bundle without the engine installs no service: fail here instead of uploading it
+      - if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -eu
+          app=$(echo src-tauri/target/release/bundle/macos/*.app)
+          e="$app/Contents/Resources/engine"
+          ls -l "$e"
+          for f in mqvpn install-service.sh uninstall-service.sh; do test -x "$e/$f" || { echo "missing or not executable: $f"; exit 1; }; done
+          for f in desktop.conf dev.mp0rta.mqvpn.client.plist; do test -f "$e/$f" || { echo "missing: $f"; exit 1; }; done
+          codesign -dv "$app" 2>&1 || true
+          codesign --verify --deep "$app"
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -eu
+          for exe in src-tauri/target/release/bundle/nsis/*-setup.exe; do
+            list=$(7z l "$exe") || { echo "7z cannot list $exe"; exit 1; }
+            grep -i engine <<<"$list" || true
+            for f in service.ps1 mqvpn.exe mqvpnctl.exe xquic.dll wintun.dll desktop.conf; do
+              grep -qiE "engine[\\/]$f" <<<"$list" || { echo "$exe lacks engine\\$f"; exit 1; }
+            done
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.os }}
