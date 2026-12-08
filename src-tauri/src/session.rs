@@ -1156,11 +1156,13 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     fn worker_thread_attaches_to_a_fake_service() {
         use std::io::{BufRead, BufReader, Write};
+        #[cfg(unix)]
         use std::os::unix::net::UnixListener;
+        #[cfg(windows)]
+        use uds_windows::UnixListener;
         use std::time::{Duration, Instant};
 
         let path = std::env::temp_dir().join(format!("mqvpn-session-test-{}.sock", std::process::id()));

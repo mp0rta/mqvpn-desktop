@@ -581,7 +581,10 @@ trip can go unseen (the §6 sub-steps are presentation already).
 ### 9.1 Endpoint and the session worker
 
 Endpoint: `MQVPN_CLIENT_ENDPOINT` when set and non-empty (only that path),
-else `/run/mqvpn/client.sock`, then `/var/run/mqvpn/client.sock`. An open
+else per system: Linux `/run/mqvpn/client.sock`, then
+`/var/run/mqvpn/client.sock`; macOS `/var/run/mqvpn/client.sock`; Windows
+`%ProgramData%\mqvpn\client.sock` (`C:\ProgramData` when `ProgramData` is
+unset or empty), an AF_UNIX socket as on the others. An open
 that fails with permission denied is `service-denied`; any other failure is
 `service-unavailable` (§7).
 

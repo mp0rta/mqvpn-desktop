@@ -12,18 +12,25 @@ pub struct Transport {
     pub abort: Box<dyn Fn() + Send>,
 }
 
-fn endpoints(env: Option<OsString>) -> Vec<PathBuf> {
-    match env.filter(|v| !v.is_empty()) {
-        Some(p) => vec![p.into()],
-        None => vec!["/run/mqvpn/client.sock".into(), "/var/run/mqvpn/client.sock".into()],
+/// `os`: `std::env::consts::OS`. Joined with `\`, not `Path::join`, so each system's answer tests anywhere.
+fn endpoints_for(os: &str, env: Option<OsString>, program_data: Option<OsString>) -> Vec<PathBuf> {
+    if let Some(p) = env.filter(|v| !v.is_empty()) { return vec![p.into()]; }
+    match os {
+        "windows" => {
+            let mut p = program_data.filter(|v| !v.is_empty()).unwrap_or_else(|| r"C:\ProgramData".into());
+            p.push(r"\mqvpn\client.sock");
+            vec![p.into()]
+        }
+        "macos" => vec!["/var/run/mqvpn/client.sock".into()],
+        _ => vec!["/run/mqvpn/client.sock".into(), "/var/run/mqvpn/client.sock".into()],
     }
 }
 
 /// Tries each endpoint in order; returns the first that opens, else the last error.
-#[cfg(unix)]
 pub fn open() -> io::Result<Transport> {
+    use std::env::var_os;
     let mut last = None;
-    for p in endpoints(std::env::var_os("MQVPN_CLIENT_ENDPOINT")) {
+    for p in endpoints_for(std::env::consts::OS, var_os("MQVPN_CLIENT_ENDPOINT"), var_os("ProgramData")) {
         match open_at(&p) {
             Ok(t) => return Ok(t),
             Err(e) => last = Some(e),
@@ -32,16 +39,23 @@ pub fn open() -> io::Result<Transport> {
     Err(last.expect("endpoints is never empty"))
 }
 
-#[cfg(not(unix))]
-pub fn open() -> io::Result<Transport> {
-    let _ = endpoints(std::env::var_os("MQVPN_CLIENT_ENDPOINT"));
-    Err(io::ErrorKind::Unsupported.into())
-}
-
 #[cfg(unix)]
 pub(crate) fn open_at(path: &Path) -> io::Result<Transport> {
     use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
+    let s = UnixStream::connect(path)?;
+    let (writer, killer) = (s.try_clone()?, s.try_clone()?);
+    Ok(Transport {
+        reader: Box::new(s),
+        writer: Box::new(writer),
+        abort: Box::new(move || { let _ = killer.shutdown(Shutdown::Both); }),
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn open_at(path: &Path) -> io::Result<Transport> {
+    use std::net::Shutdown;
+    use uds_windows::UnixStream;
     let s = UnixStream::connect(path)?;
     let (writer, killer) = (s.try_clone()?, s.try_clone()?);
     Ok(Transport {
@@ -78,11 +92,14 @@ pub fn open_error(e: &io::Error) -> ApiError {
     ApiError::new(code, Some(e.to_string()))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+    #[cfg(windows)]
+    use uds_windows::UnixListener;
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -103,11 +120,17 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_order() {
-        assert_eq!(endpoints(Some("/x/y".into())), vec![PathBuf::from("/x/y")]);
-        let defaults = vec![PathBuf::from("/run/mqvpn/client.sock"), PathBuf::from("/var/run/mqvpn/client.sock")];
-        assert_eq!(endpoints(None), defaults);
-        assert_eq!(endpoints(Some("".into())), defaults);
+    fn endpoints_per_system() {
+        let p = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(endpoints_for("linux", None, None), p(&["/run/mqvpn/client.sock", "/var/run/mqvpn/client.sock"]));
+        assert_eq!(endpoints_for("macos", None, None), p(&["/var/run/mqvpn/client.sock"]));
+        assert_eq!(endpoints_for("windows", None, Some(r"D:\PD".into())), p(&[r"D:\PD\mqvpn\client.sock"]));
+        assert_eq!(endpoints_for("windows", None, None), p(&[r"C:\ProgramData\mqvpn\client.sock"]));
+        assert_eq!(endpoints_for("windows", None, Some("".into())), p(&[r"C:\ProgramData\mqvpn\client.sock"]));
+        for os in ["linux", "macos", "windows"] {
+            assert_eq!(endpoints_for(os, Some("/x/y".into()), None), p(&["/x/y"]));
+            assert_eq!(endpoints_for(os, Some("".into()), None), endpoints_for(os, None, None));
+        }
     }
 
     #[test]
