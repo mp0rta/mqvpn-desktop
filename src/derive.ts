@@ -161,18 +161,22 @@ const names = (paths: Path[], all: Path[]) => paths.map((p) => displayName(all, 
 
 /** undefined = no change, null = clear the banner. */
 export function failoverBanner(prev: Path[], next: Path[], backup: boolean): Banner | null | undefined {
-  if (backup) return undefined; // the backup taking over is the plan, not a failure to announce
   const prevOf = (p: Path) => prev.find((o) => o.id === p.id);
-  const lost = next.filter((p) => p.role === 'use' && !isOk(p) && prevOf(p) && isOk(prevOf(p)!));
+  // Under Backup only a primary is announced: a backup going idle, lost or back is the plan (§10).
+  const watched = (p: Path) => p.role === 'use' && !(backup && p.backup);
+  const lost = next.filter((p) => watched(p) && !isOk(p) && prevOf(p) && isOk(prevOf(p)!));
   if (lost.length) {
-    const remaining = next.filter((p) => p.role === 'use' && isOk(p));
+    // a backup may still read standby in the snapshot that reports the loss
+    const remaining = next.filter((p) => p.role === 'use' && (backup ? isUp(p) : isOk(p)));
     return remaining.length
       ? { kind: 'warn', text: `${names(lost, next)} lost — traffic continues on ${names(remaining, next)}.` }
       : null;
   }
-  const back = next.filter((p) => isOk(p) && prevOf(p)?.wasActive && !isOk(prevOf(p)!));
+  const back = next.filter((p) => (!backup || watched(p)) && isOk(p) && prevOf(p)?.wasActive && !isOk(prevOf(p)!));
   if (back.length)
-    return { kind: 'ok', text: `${names(back, next)} ${back.length > 1 ? 'are' : 'is'} back — sharing traffic across both connections again.` };
+    return backup // nothing is shared under Backup: the primary's return only clears the notice
+      ? null
+      : { kind: 'ok', text: `${names(back, next)} ${back.length > 1 ? 'are' : 'is'} back — sharing traffic across both connections again.` };
   return undefined;
 }
 

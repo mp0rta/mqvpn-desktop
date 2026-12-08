@@ -25,7 +25,8 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
   after a failback).
 - §11: how the GUI derives Use / Backup / Off from `role`, `backup` and the
   split.
-- §10 / §11: no failover banner under the Backup split; rows for the Paths
+- §10 / §11: under the Backup split only a lost primary raises the failover
+  banner; rows for the Paths
   role control and intro line, the four split rows, the redundant and
   reorder port fields, TCP boost, packet size, the field errors and the
   dimmed connect button; the scheduler label maps `failover` → "Backup".
@@ -889,7 +890,7 @@ the requests until the next attach; any other error, such as 1000
 | Settings "Engine messages (N)" list | `Snapshot.messages` + `engine-message`; newest first; row = time `HH:MM:SS` from `epochMs`, level dot (error `--red`, warn `--orange`, info `--t2`), `text`; empty → "No messages." |
 | Redundant banners | `redundant` (and `Snapshot.redundantPaused` on load): `paused: true` → warn "Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can."; `paused: false` while `on` → ok "Redundant resumed — sending copies on every connection again."; `paused: false` in any other state → no banner (mqvpn resets the pause without notice when the session leaves `connected`) |
 | Engine message banners | `engine-message` with `notify: true` → error "mqvpn reported an error — see Engine messages in Settings." / warn "mqvpn reported a warning — see Engine messages in Settings.". The generic two auto-dismiss after 8 s and fill an empty slot only, except that a generic error also replaces a generic warning or a scheduler banner; they never replace failover, reconnect, TLS, redundant or another generic error banner |
-| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over; never shown under the Backup split (the Paths status and rate bar carry the change) |
+| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over; under the Backup split only a non-backup path is announced: its loss shows the "lost" copy while a backup is `active` or `standby`, its return clears the banner without the "is back" copy, and a backup leaving or returning to `active` shows nothing (the Paths status and rate bar carry that) |
 | Reconnect banner + countdown | `reconnect-pending` |
 | Stats Download/Upload charts + details | `stats-tick` — totals from `dlMbps`/`ulMbps`, one line per path from `perPath[].dlMbps`/`ulMbps` (60-sample ring, frontend) |
 | Stats "Reorder recovery" / "Buffer wait" charts | `reorder-stats` (frontend history of the last 30 s, one sample per event; emitted by the backend only in `on` (§5); the first event, and one where any counter or bucket went down, is a new baseline with no sample; cleared on a `sessionSeq` change). Recovery: stacked bars of Δ`gapFilled` / Δt (`--green`, "recovered") and Δ`gapTimeout` / Δt (`--red`, "lost"), legend "%.1f/s" of the last sample, top label "<N>/s". Wait: paired bars of the p50 (`--accent`) and p99 (`--orange`) wait of each second from the `residenceBuckets` deltas (bucket 0 excluded), the overflow bucket drawn at 512 ms and shown ">512 ms"; `residenceBuckets` `null` → no wait bars and "-"; top label on the 1-2-5 ladder in ms. Shown while `on`, `settings.reorderEnabled` and at least one `reorder-stats` arrived this session, so a service without `stats.reorder` leaves them out |
@@ -911,7 +912,7 @@ is Backup (`scheduler: failover`, `redundant: false`), "Backup" when
 `backup`, else "Use"; under any other split "Use" (`backup` is kept, not
 shown). Setting "Backup" sends `{ role: 'use', backup: true }`, "Use" under
 Backup `{ role: 'use', backup: false }`, "Off" `{ role: 'off' }`; Use / Off
-outside Backup and on Setup send no `backup`. Under Backup a path leaving or
+outside Backup and on Setup send no `backup`. Under Backup a backup leaving or
 returning to `active` raises no failover banner (§10); its row here carries
 the change.
 

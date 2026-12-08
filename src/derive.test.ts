@@ -250,11 +250,18 @@ test('unsaved edits are the difference from what the backend confirmed', () => {
   // an edit made while an older save of the same key was in flight is still unsaved after that save lands
   assert.deepEqual(dirtyPatch({ ...saved, reorderPorts: '', insecure: true }, saved), { reorderPorts: '', insecure: true });
 });
-test('no failover banners under Backup', () => {
+test('under Backup only a lost primary raises the failover banner', () => {
   const [w, c] = [up(wifi), up(cell)];
   const lost: Path = { ...w, status: 'closed' };
   assert.equal(failoverBanner([w, c], [lost, c], false)?.kind, 'warn');
-  assert.equal(failoverBanner([w, c], [lost, c], true), undefined);
+  // under Backup: a lost primary is announced, its return clears the notice, a backup's changes are silent
+  const [sb, cb] = [{ ...c, backup: true, status: 'standby' as const }, { ...c, backup: true }];
+  assert.deepEqual(failoverBanner([w, sb], [lost, sb], true), { kind: 'warn', text: 'Wi-Fi lost — traffic continues on Cellular.' });
+  assert.equal(failoverBanner([lost, cb], [w, cb], true), null);
+  assert.equal(failoverBanner([lost, sb], [lost, cb], true), undefined);
+  assert.equal(failoverBanner([w, cb], [w, sb], true), undefined);
+  assert.equal(failoverBanner([w, cb], [w, { ...cb, status: 'closed' }], true), undefined);
+  assert.equal(failoverBanner([w, sb], [lost, { ...sb, status: 'closed' }], true), null);
 });
 test('a link replaces the server part and nothing else', () => {
   const l = { serverAddr: 'vpn.example.com:443', authKey: 'k', serverPin: 'p' };
