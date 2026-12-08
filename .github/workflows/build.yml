@@ -69,7 +69,16 @@ jobs:
         shell: bash
         run: |
           set -eu
-          app=$(echo src-tauri/target/release/bundle/macos/*.app)
+          # tauri deletes bundle/macos/*.app after making the dmg: check the app the dmg ships
+          shopt -s nullglob
+          set -- src-tauri/target/release/bundle/dmg/*.dmg
+          [ "$#" -eq 1 ] || { echo "expected one dmg, found $#"; exit 1; }
+          mnt=$(mktemp -d)
+          trap 'hdiutil detach "$mnt" -quiet || true' EXIT
+          hdiutil attach "$1" -nobrowse -readonly -mountpoint "$mnt"
+          set -- "$mnt"/*.app
+          [ "$#" -eq 1 ] || { echo "expected one .app in the dmg, found $#"; exit 1; }
+          app=$1
           e="$app/Contents/Resources/engine"
           ls -l "$e"
           for f in mqvpn install-service.sh uninstall-service.sh; do test -x "$e/$f" || { echo "missing or not executable: $f"; exit 1; }; done

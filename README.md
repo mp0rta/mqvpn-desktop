@@ -75,10 +75,10 @@ group `admin`. A standard account sees "Only administrator accounts can use
 mqvpn on this Mac."
 
 Upgrade: when the new app carries a newer engine than the one installed, it
-asks for the password again to replace the service. It checks once, when the
-app starts and attaches to the service: if a connection is up at that moment,
-nothing is asked until the next app start, and a refused prompt is not
-repeated in that run.
+asks for the password again to replace the service. It checks each time the
+app attaches to the service (normally once, at app start): if a connection is
+up at that moment, nothing is asked then, and a refused prompt is not repeated
+in that run.
 
 Engine log: `/var/log/mqvpn-client.log`, early errors in
 `/var/log/mqvpn-client.stderr`; reading them needs administrator rights.
