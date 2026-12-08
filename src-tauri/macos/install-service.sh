@@ -16,10 +16,11 @@ xattr -d com.apple.quarantine "$dst/mqvpn.new" "$dst/desktop.conf.new" 2>/dev/nu
 sed -e "s|@MQVPN_BIN@|$dst/mqvpn|" -e "s|@MQVPN_CONF_DIR@|$dst|" "$src/$label.plist" > "$plist.new"
 chown root:wheel "$plist.new"; chmod 644 "$plist.new"
 
-# 2. from here the old service is gone: on a failure remove the plist, so the next app run installs afresh
-trap 'rm -f "$plist" "$plist.new"' EXIT
+# 2.
 launchctl bootout "system/$label" 2>/dev/null || true
 i=0; while launchctl print "system/$label" >/dev/null 2>&1; do i=$((i+1)); [ "$i" -le 50 ] || { echo "old service did not stop" >&2; exit 1; }; sleep 0.2; done
+# from here the old service is gone: on a failure remove the plist, so the next app run installs afresh
+trap 'rm -f "$plist" "$plist.new"' EXIT
 
 # 3.
 mv -f "$dst/mqvpn.new" "$dst/mqvpn"
