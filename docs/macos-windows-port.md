@@ -224,12 +224,16 @@ Design for option A:
 - If a daemon with that label is already loaded (installed by hand from the
   README), the script boots it out first and replaces it.
 - Trigger: the first time in an app run that opening the socket fails with
-  "not found" or "refused" **and** the plist is absent. If the plist is
+  "not found" or "refused" **and** the plist is absent **and** the account
+  is in group `admin`. If the plist is
   present, nothing is installed and `service-unavailable` shows as on Linux.
 - Upgrade: after attach, the backend compares the hello's
   `endpoint_version` with the bundled engine's version; if the bundled one
   is newer, it runs the same script (boot out, copy, bootstrap). This must
-  not happen while a session is live without the user agreeing.
+  not happen while a session is live without the user agreeing, so Connect
+  is refused while the prompt is open.
+- Neither runs while `MQVPN_CLIENT_ENDPOINT` is set: the script replaces the
+  system LaunchDaemon, not the service the app talks to then.
 - Removal: dragging the app to the Trash leaves the daemon running. The
   bundle carries an uninstall script (boot out, delete the plist, the
   folder and the logs). How the user reaches it is a UI question (§9).

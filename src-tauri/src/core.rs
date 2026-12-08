@@ -92,10 +92,9 @@ pub struct Core {
     failure_due: bool,
     linked: bool,
     instance: Option<String>,
-    mqvpn_version: Option<String>,
+    /// The last hello's `endpoint_version`.
+    pub mqvpn_version: Option<String>,
     link_error: Option<ApiError>,
-    /// `EngineView::idle` of the last view since the last link; None before one.
-    idle: Option<bool>,
 }
 
 const MAX_MESSAGES: usize = 200;
@@ -120,7 +119,7 @@ impl Core {
             phase: None, connected_at_ms: None, statuses: BTreeMap::new(), was_active: BTreeSet::new(),
             attempt: 0, retry_at_ms: None, stats: None, meter: RateMeter::new(), messages: Vec::new(), server_scheduler: None,
             redundant_paused: false, generation: None, session_seq: 0, failure_due: false,
-            linked: false, instance: None, mqvpn_version: None, link_error: None, idle: None,
+            linked: false, instance: None, mqvpn_version: None, link_error: None,
         }
     }
 
@@ -143,8 +142,6 @@ impl Core {
 
     #[cfg(test)]
     pub fn linked(&self) -> bool { self.linked }
-
-    pub fn idle_after_attach(&self) -> Option<bool> { self.idle }
 
     fn backend(&self) -> BackendInfo {
         BackendInfo { mqvpn_version: self.mqvpn_version.clone(), ipc: self.linked.then(|| "cmp".into()) }
@@ -234,7 +231,6 @@ impl Core {
 
     pub fn apply(&mut self, view: &EngineView, now_ms: i64) -> Vec<Out> {
         if !self.linked { return vec![]; }
-        self.idle = Some(view.idle);
         let Some(switched) = self.enter(view.generation) else { return vec![] };
         let mut outs = vec![];
 
@@ -314,7 +310,6 @@ impl Core {
     }
 
     pub fn link(&mut self, l: Result<Link, ApiError>) -> Vec<Out> {
-        self.idle = None;
         match l {
             Ok(l) => {
                 if self.instance.as_deref() != Some(l.instance.as_str()) {
@@ -434,21 +429,6 @@ mod tests {
     }
     fn scheduler_of(o: &[Out]) -> Option<SchedulerStatus> {
         o.iter().find_map(|x| match x { Out::ServerScheduler(s) => Some(s.clone()), _ => None })
-    }
-
-    #[test] fn idle_after_attach_waits_for_a_view() {
-        let mut c = core();
-        assert_eq!(c.idle_after_attach(), None);
-        c.link(Ok(Link { version: "0.21.0".into(), instance: "A".into() }));
-        assert_eq!(c.idle_after_attach(), None);
-        c.apply(&v(1, Connected), 0);
-        assert_eq!(c.idle_after_attach(), Some(false));
-        c.apply(&EngineView { idle: false, ..v(1, Closed) }, 0); // "starting" on the wire
-        assert_eq!(c.idle_after_attach(), Some(false));
-        c.link(Ok(Link { version: "0.21.0".into(), instance: "A".into() }));
-        assert_eq!(c.idle_after_attach(), None);
-        c.apply(&v(1, Closed), 0);
-        assert_eq!(c.idle_after_attach(), Some(true));
     }
 
     #[test] fn happy_path_sequence() {

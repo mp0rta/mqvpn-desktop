@@ -439,7 +439,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_snapshot` | — | `Snapshot` | Called on mount / reload after subscribing (§1.2). Never fails; degraded fields are `null`. |
-| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
+| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. macOS: while the administrator prompt of §9.2 is open, `connect` sends nothing and emits `backend-error` `service-unavailable`. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
 | `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
@@ -712,10 +712,14 @@ signals and never waits on the UI.
    macOS: the first time in an app run that opening the endpoint fails for a
    reason other than permission and no LaunchDaemon plist exists, the
    backend runs the bundled install script through the system's
-   administrator prompt. After an attach whose first status shows no
-   session, a service older than the bundled engine is replaced the same
-   way. Refusing either prompt leaves things as they are until the app
-   restarts.
+   administrator prompt, if the account is in group `admin` (a standard
+   account could not use the service). After an attach whose first status
+   shows no session, a service older than the bundled engine is replaced the
+   same way. Refusing either prompt leaves things as they are until the app
+   restarts. Neither happens while `MQVPN_CLIENT_ENDPOINT` is set: the script
+   replaces the system LaunchDaemon, not the service the app talks to then.
+   While a prompt is open, `connect` is refused (§4): the password, typed
+   later, replaces the service and would drop a session started meanwhile.
 1. Open the endpoint (§9.1) and send `system.hello`. The result must carry
    `instance_id` and the capability `session`, else `service-unavailable`.
    On success the core is linked: `backend-info` with `ipc: 'cmp'` and the

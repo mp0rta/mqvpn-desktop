@@ -20,7 +20,8 @@ chown root:wheel "$plist.new"; chmod 644 "$plist.new"
 launchctl bootout "system/$label" 2>/dev/null || true
 # 30 s: launchd force-kills a job only after its exit timeout (20 s by default)
 i=0; while launchctl print "system/$label" >/dev/null 2>&1; do i=$((i+1)); [ "$i" -le 150 ] || { echo "old service did not stop" >&2; exit 1; }; sleep 0.2; done
-# from here the old service is gone: on a failure remove the plist, so the next app run installs afresh
+# from here the old service is gone: on a failure remove the plist, so the app sees no service and offers
+# a fresh install (in this run if it has not offered one yet, else at its next start)
 trap 'rm -f "$plist" "$plist.new"' EXIT
 
 # 3.

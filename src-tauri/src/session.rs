@@ -7,8 +7,7 @@ use crate::{link, netif, settings};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -25,6 +24,7 @@ pub struct Backend {
     tray_rx: Mutex<Option<Receiver<()>>>,
     /// A tray Connect awaits its outcome: the tray cannot show a failure, so one raises the window.
     pub tray_connect: AtomicBool,
+    lifecycle: service::Lifecycle,
 }
 
 impl Backend {
@@ -36,6 +36,7 @@ impl Backend {
         Self {
             core: Mutex::new(core), settings_file, tx, rx: Mutex::new(Some(rx)),
             tray_tx, tray_rx: Mutex::new(Some(tray_rx)), tray_connect: AtomicBool::new(false),
+            lifecycle: service::Lifecycle::default(),
         }
     }
 
@@ -46,34 +47,16 @@ impl Backend {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let b = app.state::<Backend>();
+            if let Ok(d) = app.path().resource_dir() { let _ = b.lifecycle.resource_dir.set(d); }
             // once per run: a refused prompt must not come back at every attach attempt
-            let (asked, installed, upgraded) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
-            let dir = app.path().resource_dir().ok();
-            let install = || if let Some(d) = dir.clone() { thread::spawn(move || service::install_service(&d)); };
+            let asked = AtomicBool::new(false);
             let open = || service::open().inspect_err(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied && !asked.swap(true, Ordering::Relaxed) {
                     thread::spawn(service::join_group);
                 }
-                if service::MACOS && service::fresh_install_due(e.kind(), Path::new(service::LAUNCHD_PLIST).exists())
-                    && !installed.swap(true, Ordering::Relaxed) {
-                    install();
-                }
+                b.lifecycle.on_open_error(e.kind());
             });
-            let judged = Cell::new(false);
-            // called under the core lock with that core: must not lock it again
-            let emit = |c: &Core, outs| {
-                emit_all(&app, outs);
-                if !service::MACOS { return; }
-                let mut j = judged.get();
-                let first = service::first_status(&mut j, c.idle_after_attach());
-                judged.set(j);
-                let Some(idle) = first else { return };
-                let running = c.snapshot().backend.mqvpn_version.unwrap_or_default();
-                if service::upgrade_due(&running, service::ENGINE_VERSION, idle) && !upgraded.swap(true, Ordering::Relaxed) {
-                    install();
-                }
-            };
-            run(rx, tx, &b.core, open, emit);
+            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs), |idle, v| b.lifecycle.on_first_status(idle, v));
         });
     }
 
@@ -127,7 +110,9 @@ pub(crate) fn now_ms() -> i64 {
 
 /// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§5).
 /// The core lock is held only for a `Core` call and its emit, never across I/O or the scan.
-fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(&Core, Vec<Out>)) {
+/// `first_status(idle, running_version)`: `Step::first_idle` with the hello's `endpoint_version`.
+fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(Vec<Out>),
+       first_status: impl Fn(bool, &str)) {
     let t0 = Instant::now();
     let mono = || t0.elapsed().as_millis() as u64;
     let lock = || core.lock().unwrap_or_else(PoisonError::into_inner);
@@ -139,8 +124,7 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
         if mono() >= next_scan {
             let ifs = netif::list_interfaces();
             let mut c = lock();
-            let outs = c.on_interfaces(ifs);
-            emit(&c, outs);
+            emit(c.on_interfaces(ifs));
             next_scan = mono() + w.idle_ms(&c);
         }
         let wait = w.deadline().min(next_scan).saturating_sub(mono());
@@ -155,7 +139,8 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
             let s = {
                 let mut c = lock();
                 let mut s = w.step(&mut c, e, mono(), now_ms());
-                emit(&c, std::mem::take(&mut s.outs));
+                emit(std::mem::take(&mut s.outs));
+                if let Some(idle) = s.first_idle { first_status(idle, c.mqvpn_version.as_deref().unwrap_or("")); }
                 s
             };
             if let Some(r) = fresh.take() {
@@ -234,6 +219,10 @@ pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
         let outs = core.on_interfaces(ifs);
         emit_all(&app, outs);
         core.check_connect()?;
+        if let Some(e) = b.lifecycle.connect_refusal() {
+            emit_all(&app, vec![Out::BackendError(e)]);
+            return Ok(());
+        }
         settings::mqvpn_config(&core.settings, &core.interfaces)
     };
     b.send(Msg::Connect(cfg));
@@ -296,7 +285,14 @@ pub enum Msg {
 pub enum Ev { Msg(Msg), Tick, Opened, OpenFailed(ApiError) }
 
 #[derive(Default)]
-pub struct Step { pub write: Vec<String>, pub outs: Vec<Out>, pub open: bool, pub abort: bool }
+pub struct Step {
+    pub write: Vec<String>,
+    pub outs: Vec<Out>,
+    pub open: bool,
+    pub abort: bool,
+    /// Some for the first readable status of an attach: true when it shows no session (`EngineView::idle`).
+    pub first_idle: Option<bool>,
+}
 
 enum Kind { Hello, EventsList, Subscribe, Status { sample: bool, quit: bool }, Connect, Disconnect, QuitDisconnect, Reorder }
 
@@ -319,6 +315,8 @@ struct PerAttach {
     reorder: bool,
     /// The service answered `stats.reorder` with method not found: it is older than the method.
     no_reorder: bool,
+    /// A readable status arrived (`Step::first_idle`).
+    status_seen: bool,
 }
 
 pub struct Worker {
@@ -468,6 +466,7 @@ impl Worker {
             (Kind::Status { sample, quit }, r) => {
                 let view = r.ok().and_then(|r| engine::view(&r));
                 if let Some(v) = &view {
+                    if !std::mem::replace(&mut self.a.status_seen, true) { s.first_idle = Some(v.idle); }
                     s.outs.extend(core.apply(v, now));
                     if sample { s.outs.extend(core.stats_tick(v, now)); }
                 }
@@ -665,7 +664,7 @@ mod tests {
         fn texts(&self) -> Vec<String> { self.core.snapshot().messages.into_iter().map(|m| m.text).collect() }
     }
 
-    fn empty(s: &Step) -> bool { s.write.is_empty() && s.outs.is_empty() && !s.open && !s.abort }
+    fn empty(s: &Step) -> bool { s.write.is_empty() && s.outs.is_empty() && !s.open && !s.abort && s.first_idle.is_none() }
 
     fn sent(s: &Step) -> Vec<(u64, String, Value)> {
         s.write.iter().map(|l| {
@@ -1161,6 +1160,27 @@ mod tests {
     }
 
     #[test]
+    fn first_status_of_each_attach_reports_idle() {
+        let mut r = Rig::new();
+        let subscribed = |r: &mut Rig| {
+            let id = only(&r.hello("A"), "events.list").0;
+            let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+            only(&r.reply(id, json!({"stream_id": 1})), "status.get").0
+        };
+        assert!(r.follow().open);
+        let id = subscribed(&mut r);
+        assert_eq!(r.reply(id, status(0, "hibernating")).first_idle, None); // unreadable: not a status
+        let id = only(&r.follow(), "status.get").0;
+        assert_eq!(r.reply(id, status(0, "starting")).first_idle, Some(false)); // a session is starting
+        let id = only(&r.follow(), "status.get").0;
+        assert_eq!(r.reply(id, status(0, "closed")).first_idle, None); // once per attach
+        r.gone("eof");
+        r.mono = r.w.deadline();
+        let id = subscribed(&mut r);
+        assert_eq!(r.reply(id, status(0, "closed")).first_idle, Some(true));
+    }
+
+    #[test]
     fn deadline_is_never_stale() {
         let mut r = Rig::new();
         // attach
@@ -1239,13 +1259,8 @@ mod tests {
         let (first_tx, first_rx) = mpsc::channel();
         let worker = {
             let (tx, path, core) = (tx.clone(), path.clone(), core.clone());
-            let judged = Cell::new(false);
-            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |c, outs| {
-                let mut j = judged.get();
-                if let Some(idle) = service::first_status(&mut j, c.idle_after_attach()) { first_tx.send(idle).unwrap(); }
-                judged.set(j);
-                out_tx.send(outs).unwrap()
-            }))
+            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap(),
+                |idle, v| first_tx.send((idle, v.to_string())).unwrap()))
         };
         let mut outs = vec![];
         // waits on emits, at most `limit`, until `done` holds
@@ -1259,7 +1274,7 @@ mod tests {
         };
         wait(Duration::from_secs(2), &|outs, c| {
             outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
-                && c.conn == ConnState::Off && c.linked() && c.idle_after_attach().is_some()
+                && c.conn == ConnState::Off && c.linked() && c.snapshot().session_seq == 1 // the first status is applied
         });
         let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         peer.shutdown(std::net::Shutdown::Both).unwrap();
@@ -1268,8 +1283,8 @@ mod tests {
         tx.send(Msg::Quit(qtx)).unwrap();
         qrx.recv_timeout(Duration::from_secs(1)).expect("quit not answered");
         worker.join().unwrap();
-        // the fake's first status is "closed": one judgement, idle
-        assert_eq!(first_rx.try_iter().collect::<Vec<_>>(), [true]);
+        // the fake's first status is "closed": reported once, idle, with the hello's version
+        assert_eq!(first_rx.try_iter().collect::<Vec<_>>(), [(true, "0.22.0".to_string())]);
         fake.join().unwrap();
         let _ = std::fs::remove_file(&path);
     }

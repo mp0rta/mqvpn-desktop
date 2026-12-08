@@ -1,7 +1,10 @@
-// The only module that knows the OS: where the management endpoint is and how to open it.
-use std::ffi::OsString;
+// The service as each OS runs it: where its management endpoint is and how to open it, getting the
+// account into its group (Linux, Windows), and installing and upgrading it (macOS).
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::model::{ApiError, ErrorCode};
 
@@ -73,7 +76,7 @@ pub fn join_group() {
     let out = |cmd: &mut Command| cmd.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let Some(user) = out(Command::new("id").arg("-un")).filter(|u| !u.is_empty()) else { return };
     let Some(groups) = out(Command::new("id").args(["-nG", &user])) else { return };
-    if is_member(&groups) { return; }
+    if is_member(&groups, GROUP) { return; }
     // absolute: sbin is not on every user's PATH, and pkexec does not search it
     let _ = Command::new("pkexec").args(["/usr/sbin/usermod", "-aG", GROUP, &user]).status();
 }
@@ -90,7 +93,7 @@ pub fn join_group() {
     let Some(sid) = sid_from_whoami(&String::from_utf8_lossy(&out.stdout)).filter(|s| valid_sid(s)) else { return };
     let ps = system32_exe(root.as_deref(), r"WindowsPowerShell\v1.0\powershell.exe");
     if cmd(&ps, &["-NoProfile", "-Command", &member_check_ps(&sid)]).status().is_ok_and(|s| s.success()) { return; }
-    // status ignored: a refused prompt must not be asked again this run
+    // result unused: `service-denied` stays until the next sign-in either way; `spawn_worker` asks once per run
     let _ = cmd(&ps, &["-NoProfile", "-Command", &add_member_ps(&sid)]).status();
 }
 
@@ -129,8 +132,7 @@ fn add_member_ps(sid: &str) -> String {
 }
 
 /// `groups`: the output of `id -nG`.
-#[cfg(any(target_os = "linux", test))]
-fn is_member(groups: &str) -> bool { groups.split_whitespace().any(|g| g == GROUP) }
+fn is_member(groups: &str, group: &str) -> bool { groups.split_whitespace().any(|g| g == group) }
 
 pub const MACOS: bool = cfg!(target_os = "macos");
 /// The engine bundled with the app (`scripts/engine-pin`).
@@ -154,11 +156,60 @@ pub fn fresh_install_due(kind: io::ErrorKind, plist_exists: bool) -> bool {
 
 pub fn upgrade_due(running: &str, bundled: &str, idle: bool) -> bool { idle && version_lt(running, bundled) }
 
-/// `idle`: `Core::idle_after_attach`. Some only for the first status of each attach.
-pub fn first_status(judged: &mut bool, idle: Option<bool>) -> Option<bool> {
-    match idle {
-        None => { *judged = false; None }
-        Some(i) => (!std::mem::replace(judged, true)).then_some(i),
+/// The app installs and upgrades only the macOS system service, and not while `MQVPN_CLIENT_ENDPOINT`
+/// names another: the script always replaces the system LaunchDaemon.
+fn manages_service(macos: bool, endpoint: Option<&OsStr>) -> bool { macos && endpoint.is_none_or(OsStr::is_empty) }
+
+/// One `id -Gn`.
+fn is_admin() -> bool {
+    std::process::Command::new("id").arg("-Gn").output().ok().filter(|o| o.status.success())
+        .is_some_and(|o| is_member(&String::from_utf8_lossy(&o.stdout), "admin"))
+}
+
+/// Installs the LaunchDaemon when none is there and replaces an older one, each prompt at most once
+/// per run. A no-op off macOS.
+#[derive(Default)]
+pub struct Lifecycle {
+    /// The bundle's resources, known once the app runs.
+    pub resource_dir: OnceLock<PathBuf>,
+    installed: AtomicBool,
+    upgraded: AtomicBool,
+    /// From before the prompt opens until it closes: the password, typed late, replaces the service
+    /// and would drop a tunnel started meanwhile.
+    prompting: Arc<AtomicBool>,
+}
+
+impl Lifecycle {
+    /// The fresh install, after a failed open. Not for a standard account: it could not use the service.
+    pub fn on_open_error(&self, kind: io::ErrorKind) {
+        if self.active() && fresh_install_due(kind, Path::new(LAUNCHD_PLIST).exists())
+            && !self.installed.swap(true, Ordering::Relaxed) && is_admin() {
+            self.install();
+        }
+    }
+
+    /// The upgrade, after the first status of an attach; `idle`: it shows no session.
+    pub fn on_first_status(&self, idle: bool, running_version: &str) {
+        if self.active() && upgrade_due(running_version, ENGINE_VERSION, idle) && !self.upgraded.swap(true, Ordering::Relaxed) {
+            self.install();
+        }
+    }
+
+    /// Some while a prompt is open.
+    pub fn connect_refusal(&self) -> Option<ApiError> {
+        self.prompting.load(Ordering::Relaxed).then(|| ApiError::new(ErrorCode::ServiceUnavailable, None))
+    }
+
+    fn active(&self) -> bool { manages_service(MACOS, std::env::var_os("MQVPN_CLIENT_ENDPOINT").as_deref()) }
+
+    fn install(&self) {
+        let Some(dir) = self.resource_dir.get().cloned() else { return };
+        self.prompting.store(true, Ordering::Relaxed);
+        let prompting = self.prompting.clone();
+        std::thread::spawn(move || {
+            install_service(&dir);
+            prompting.store(false, Ordering::Relaxed);
+        });
     }
 }
 
@@ -170,16 +221,16 @@ fn osascript_source(script: &Path, dir: &Path) -> String {
 
 /// Installs or replaces the LaunchDaemon from the bundled engine through the administrator prompt.
 #[cfg(target_os = "macos")]
-pub fn install_service(resource_dir: &Path) {
+fn install_service(resource_dir: &Path) {
     let dir = resource_dir.join("engine");
     let script = dir.join("install-service.sh");
     if !script.exists() { return; } // a dev build without the bundle
-    // status ignored: a refused prompt must not be asked again this run
+    // result unused: the next open shows whether the service runs; `Lifecycle` asks at most once per run
     let _ = std::process::Command::new("osascript").args(["-e", &osascript_source(&script, &dir)]).status();
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn install_service(_resource_dir: &Path) {}
+fn install_service(_resource_dir: &Path) {}
 
 /// PermissionDenied is the socket's group check; anything else means no service is listening.
 pub fn open_error(e: &io::Error) -> ApiError {
@@ -234,13 +285,17 @@ mod tests {
         assert!(!fresh_install_due(NotFound, true));          // installed but not running: show the error
         assert!(!fresh_install_due(PermissionDenied, false)); // a service is there; this account may not use it
     }
-    #[test] fn first_status_judges_each_attach_once() {
-        let mut j = false;
-        assert_eq!(first_status(&mut j, None), None);
-        assert_eq!(first_status(&mut j, Some(false)), Some(false)); // first status of this attach: a session is live
-        assert_eq!(first_status(&mut j, Some(true)), None);         // it ended later: not judged again
-        assert_eq!(first_status(&mut j, None), None);               // detached
-        assert_eq!(first_status(&mut j, Some(true)), Some(true));   // next attach
+    #[test] fn only_the_macos_system_service_is_managed() {
+        assert!(manages_service(true, None));
+        assert!(manages_service(true, Some(OsStr::new(""))));
+        assert!(!manages_service(true, Some(OsStr::new("/tmp/mqvpn.sock")))); // the app talks to another service
+        assert!(!manages_service(false, None));
+    }
+    #[test] fn connect_is_refused_while_a_prompt_is_open() {
+        let l = Lifecycle::default();
+        assert_eq!(l.connect_refusal(), None);
+        l.prompting.store(true, Ordering::Relaxed);
+        assert_eq!(l.connect_refusal().map(|e| e.code), Some(ErrorCode::ServiceUnavailable));
     }
     #[test] fn upgrade_due_needs_a_lower_version_and_no_session() {
         assert!(upgrade_due("0.21.0", "0.22.0", true));
@@ -261,9 +316,12 @@ mod tests {
 
     #[test]
     fn group_membership_is_a_whole_word() {
-        assert!(is_member("nori adm mqvpn docker"));
-        assert!(!is_member("nori adm mqvpn-dev xmqvpn"));
-        assert!(!is_member(""));
+        assert!(is_member("nori adm mqvpn docker", GROUP));
+        assert!(!is_member("nori adm mqvpn-dev xmqvpn", GROUP));
+        assert!(!is_member("", GROUP));
+        // macOS administrators: no fresh install for a standard account
+        assert!(is_member("staff everyone localaccounts _appserverusr admin _appserveradm", "admin"));
+        assert!(!is_member("staff everyone localaccounts _appserveradm com.apple.access_ssh", "admin"));
     }
 
     #[test]
