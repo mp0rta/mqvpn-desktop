@@ -73,8 +73,8 @@ impl Backend {
 
 /// Must be called while holding the core lock: that is what makes delivery order = emission order (§1.2).
 pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
-    // full means a wake is already pending; the tray reads Core afresh anyway
     let b = app.state::<Backend>();
+    // full means a wake is already pending; the tray reads Core afresh anyway
     if !outs.is_empty() { let _ = b.tray_tx.try_send(()); }
     if let Some(failed) = connect_outcome(&outs) {
         if b.tray_connect.swap(false, Ordering::Relaxed) && failed { crate::tray::show_window(app); }
@@ -265,10 +265,8 @@ pub fn parse_link(text: String) -> Result<link::ParsedLink, link::LinkError> {
     Ok(link::ParsedLink { server_addr: link::server_addr(&l), auth_key: l.auth_key, server_pin: l.pin })
 }
 
-// ---- The worker: the whole management link as a pure step function (spec D2, D3, D6). ----
-
-/// Above the longest name resolution a session start can block the service for (glibc: 5 s x 2
-/// tries x 3 servers); a request older than this means the service hangs.
+/// Above glibc's longest name resolution (5 s x 2 tries x 3 servers), which can block a session start
+/// on Linux; a request older than this means the service hangs.
 const WATCHDOG_MS: u64 = 60_000;
 
 pub enum Msg {

@@ -69,7 +69,7 @@ pub struct Record { pub message: Option<EngineMessage>, pub failure: bool }
 pub struct Core {
     pub conn: ConnState,
     pub settings: AppSettings,
-    /// What the OS lists now (/sys/class/net); see `shown_interfaces` for what the GUI gets.
+    /// What the OS lists now (`netif::list_interfaces`); see `shown_interfaces` for what the GUI gets.
     pub interfaces: Vec<NetInterface>,
     /// Last description of every interface seen this run, to describe one that has vanished.
     known: BTreeMap<String, NetInterface>,
@@ -573,7 +573,7 @@ mod tests {
         // an unplugged adapter stays as unavailable while mqvpn reports it
         let mut c = core();
         c.apply(&with_paths(&[("enp4s0", Active), ("enp5s0", Active)], v(1, Connected)), 0);
-        // USB adapter pulled: the interface vanishes from /sys/class/net, mqvpn closes its path
+        // USB adapter pulled: the interface vanishes from the OS list, mqvpn closes its path
         let o = c.on_interfaces(vec![ni("enp5s0", true)]);
         c.apply(&with_paths(&[("enp4s0", PathStatus::Closed), ("enp5s0", Active)], v(1, Connected)), 0);
         let Out::PathUpdate(u) = &o[0] else { panic!("{o:?}") };

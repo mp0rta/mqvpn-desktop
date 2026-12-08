@@ -1,4 +1,4 @@
-// The only module besides `cmp` that knows CMP member names (docs/client-mgmt-api.md): it turns
+// The only module besides `cmp` that knows CMP member names (mqvpn `docs/client-mgmt-api.md`): it turns
 // replies and event records into the terms `Core` takes. No sockets, never calls `Core`.
 
 use crate::core::{EngineState, EngineView, Link, Record, SchedulerView};

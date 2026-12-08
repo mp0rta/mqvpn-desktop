@@ -7,7 +7,7 @@ function Wait-Status($s) { (Get-Service $name).WaitForStatus($s, [TimeSpan]::Fro
 function Stop-Mqvpn {
     $svc = Get-Service $name -ErrorAction SilentlyContinue
     if (-not $svc -or $svc.Status -eq 'Stopped') { return }
-    if ($svc.Status -ne 'StopPending') { & sc.exe stop $name | Out-Null }   # the return is not trusted
+    if ($svc.Status -ne 'StopPending') { & sc.exe stop $name | Out-Null }   # exit code ignored: Wait-Status below decides
     Wait-Status 'Stopped'
 }
 switch ($Verb) {
@@ -28,7 +28,7 @@ switch ($Verb) {
         }
         Invoke-Native sc.exe failure $name reset= 86400 actions= restart/5000/restart/5000//
         Invoke-Native sc.exe failureflag $name 1
-        & sc.exe start $name | Out-Null                                     # the return is not trusted
+        & sc.exe start $name | Out-Null                                     # exit code ignored: Wait-Status below decides
         Wait-Status 'Running'
     }
     'uninstall' {
