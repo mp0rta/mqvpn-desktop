@@ -153,12 +153,12 @@ mod tests {
         assert_eq!(load(&p), AppSettings{ dns:"9.9.9.9".into(), ..Default::default() });
         fs::remove_dir_all(d).unwrap();
     }
-    #[cfg(unix)]
     #[test] fn save_is_0600_and_roundtrips() {
         let d = tmp("save"); let p = d.join("sub").join("settings.json");
         let s = AppSettings{ server_addr:"a:1".into(), auth_key:Some("sekret".into()), ..Default::default() };
         save(&p, &s).unwrap();
         assert_eq!(load(&p), s);
+        #[cfg(unix)]
         assert_eq!(mode(&p), 0o600);
         fs::remove_dir_all(d).unwrap();
     }
