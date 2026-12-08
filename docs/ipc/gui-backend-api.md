@@ -33,7 +33,7 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
 - §5 / §9.6: `reorder-stats` carries the service's `stats.reorder` counters
   once a second while `conn` is `on` and `reorderEnabled`; a service without
   the method is not asked again on that attach. `residenceBuckets` needs
-  mqvpn's `residence_buckets` member (`feat/mgmt-reorder-buckets`), else `null`.
+  mqvpn's `residence_buckets` member (mqvpn#587, in releases after 0.22.0), else `null`.
 - §10: rows for the Statistics "Reorder recovery" and "Buffer wait" charts
   and the four reorder rows.
 - §3 / §4 / §8: connection links. `AppSettings.serverPin` (the server-key pin,
