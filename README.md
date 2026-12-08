@@ -45,6 +45,83 @@ leaves it running). Install both in one go:
 At the first start the app asks, through polkit, to add you to group `mqvpn`
 (the service's socket is open to that group only); sign out and back in after it.
 
+## macOS and Windows
+
+Not yet verified on hardware: the macOS and Windows builds are only built and
+unit-tested on CI.
+
+Unlike the deb, these bundles carry the mqvpn engine themselves (the version
+pinned in `scripts/engine-pin`). The `bundle` job of `.github/workflows/build.yml`
+uploads them: a `.dmg` for macOS on Apple silicon, NSIS installers (`.exe`) for
+Windows x64 and arm64, and the Linux deb. The builds are not code-signed.
+
+### macOS
+
+Apple silicon only, macOS 15 or later.
+
+1. Open the `.dmg` and drag the app to `/Applications`.
+2. Unsigned build: the first open is blocked. Go to System Settings →
+   Privacy & Security and click Open Anyway.
+3. At the first start the app shows "mqvpn needs to install its background
+   service." and asks for an administrator password. This installs the engine
+   to `/usr/local/libexec/mqvpn` and a LaunchDaemon
+   (`/Library/LaunchDaemons/dev.mp0rta.mqvpn.client.plist`).
+
+Only administrator accounts can use the app: the service's socket is open to
+group `admin`. A standard account sees "Only administrator accounts can use
+mqvpn on this Mac."
+
+Upgrade: when the new app carries a newer engine than the one installed, it
+asks for the password again to replace the service, and only while no
+connection is up.
+
+Engine log: `/var/log/mqvpn-client.log`, early errors in
+`/var/log/mqvpn-client.stderr`; reading them needs administrator rights.
+
+Remove: deleting the app leaves the service running. First run
+
+```sh
+sudo "/Applications/mqvpn-desktop.app/Contents/Resources/engine/uninstall-service.sh"
+```
+
+which stops the service and removes its files and logs, then delete the app.
+
+### Windows
+
+Windows 10 or 11, x64 or arm64.
+
+1. Run the installer. Unsigned build: SmartScreen warns; click More info →
+   Run anyway. It installs for all users and must go under Program Files;
+   it creates the local group `mqvpn` and registers and starts the service
+   `mqvpn`.
+2. At the first start the app asks, through a UAC prompt, to add your account
+   to group `mqvpn` (the service's socket is open to that group). Administrator
+   accounts need this too: the app runs without elevation. Sign out and back
+   in after it. If you decline, it asks again at the next start.
+
+Upgrade: the installer stops the service before it replaces the engine, so a
+live connection drops.
+
+Engine log: `C:\ProgramData\mqvpn\logs\client.log`; reading it needs
+administrator rights.
+
+Remove: run the uninstaller. It stops and deletes the
+service. It leaves the engine's log folder `C:\ProgramData\mqvpn`, which an
+administrator can delete, and the group `mqvpn`.
+
+### Build the bundles
+
+On the target system (Windows needs a POSIX shell such as Git Bash, plus
+`curl` and `unzip`):
+
+```sh
+sh scripts/fetch-engine.sh darwin_arm64    # or windows_amd64, windows_arm64
+npm run tauri build -- --config src-tauri/bundle.macos.conf.json    # or bundle.windows.conf.json
+```
+
+`fetch-engine.sh` downloads the pinned engine release, checks its SHA-256 and
+unpacks it into `src-tauri/engine/`.
+
 ## Structure
 
 - `src/` — Svelte 5 frontend (runes)
