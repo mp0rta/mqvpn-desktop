@@ -108,12 +108,12 @@ Windows 10 or 11, x64 or arm64.
 Upgrade: the installer stops the service before it replaces the engine, so a
 live connection drops.
 
-Wi-Fi next to a wired connection: by default Windows disconnects Wi-Fi a few
-seconds after a wired adapter (Ethernet, USB tethering) has internet access,
-so only the wired path stays. mqvpn keeps the session on the remaining path.
-To use both, an administrator has to turn off the Windows policy "Minimize
-the number of simultaneous connections to the Internet or a Windows Domain"
-(`fMinimizeConnections` = 0); the installer does not change it.
+Wi-Fi next to a wired connection: while a wired adapter (Ethernet, USB
+tethering) has internet access, Windows may disconnect Wi-Fi when little
+traffic flows over it. mqvpn keeps the session on the remaining path and
+takes Wi-Fi back when it returns. This is Windows' policy "Minimize the
+number of simultaneous connections to the Internet or a Windows Domain"
+(`fMinimizeConnections`); the installer does not change it.
 
 Engine log: `C:\ProgramData\mqvpn\logs\client.log`; reading it needs
 administrator rights.
