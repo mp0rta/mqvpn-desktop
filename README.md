@@ -2,7 +2,7 @@
 
 Cross-platform desktop GUI client for [mqvpn](https://github.com/mp0rta/mqvpn) (MASQUE over Multipath QUIC), built with **Tauri v2 + Svelte 5 + TypeScript (Vite)**.
 
-Current status: **M1 — UI mock**. All five screens (Setup assistant, Home, Paths, Stats, Settings) with light/dark themes, driven by a dummy state machine that demos the connect sequence and Wi‑Fi failover. No real VPN traffic yet.
+Current status: all five screens (Setup assistant, Home, Paths, Stats, Settings) with light/dark themes drive mqvpn's resident service over its management socket, with a system tray. Linux ships as a deb; the macOS and Windows builds are not yet verified on hardware. `npm run dev` runs the UI alone on a simulated connection.
 
 Design source: `design-mock/design_handoff_mqvpn_gui/` (hi-fi HTML mock, spec README, reference screenshots). The UI is a pixel-faithful port of that mock.
 
@@ -135,10 +135,10 @@ unpacks it into `src-tauri/engine/`.
   - `derive.ts` — presentation logic (path status, chart geometry, formatting)
   - `App.svelte`, `screens/` — app shell; Setup, Home, Paths, Stats, Settings
   - `components/`, `icons.ts`, `theme.css` — shared UI + design tokens
-- `src-tauri/` — Rust backend (M1: window shell only; fixed 384×700, not resizable)
+- `src-tauri/` — Rust backend: the service link, settings and tray (fixed 384×700 window, not resizable)
 
 ## Roadmap
 
 - **M2**: drive mqvpn's resident `mqvpn-desktop.service` over its management socket — config generation, service state → Tauri events
 - **M3**: per-path rates from OS interface counters, system tray, auto-reconnect
-- **M4**: privileged daemon (Speedify-style), deb/msi/dmg packaging
+- **M4**: privileged daemon (Speedify-style), packaging: deb, dmg, NSIS installer (`.exe`)

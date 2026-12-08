@@ -1,4 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev13)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev14)
 
 Status: **draft for review** · Target: M2 (resident service integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
@@ -6,6 +6,26 @@ Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.m
 lists).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev13 → rev14 (macOS and Windows, 2026-12-09; spec `docs/superpowers/specs/2026-12-08-macos-windows-port-design.md`):
+- §3: `NetInterface.ifname` is the BSD name on macOS (`en0`) and the
+  adapter's name on Windows (`Wi-Fi`); `up` there is the operational state.
+- §3.1: `interfaces` lists only physical Wi-Fi, Ethernet and cellular
+  interfaces; `RTM_DELLINK` is named as the Linux mechanism.
+- §4: on macOS, `connect` sends nothing while the install or upgrade
+  prompt is open and emits `backend-error` `service-unavailable` instead.
+- §7: `service-denied` on macOS means the account is not an administrator,
+  with its own message.
+- §8: the macOS settings path (user-readable only, as on Linux); a file
+  that does not parse is kept as `settings.json.bad`.
+- §9: the service per system: Linux unit `mqvpn-desktop.service`, macOS
+  LaunchDaemon `dev.mp0rta.mqvpn.client`, Windows service `mqvpn`.
+- §9.1: the endpoint per system (macOS `/var/run/mqvpn/client.sock`,
+  Windows `%ProgramData%\mqvpn\client.sock`).
+- §9.2: Windows first run adds the account to group `mqvpn` through UAC;
+  macOS installs the service when it is missing and the account is an
+  administrator, and replaces an older one after an idle first status,
+  each prompt once per run and neither while `MQVPN_CLIENT_ENDPOINT` is set.
 
 rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`):
 - §3: `AppSettings` gains `redundantPorts`, `reorderEnabled`,
@@ -34,7 +54,7 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
 - §5 / §9.6: `reorder-stats` carries the service's `stats.reorder` counters
   once a second while `conn` is `on` and `reorderEnabled`; a service without
   the method is not asked again on that attach. `residenceBuckets` needs
-  mqvpn's `residence_buckets` member (mqvpn#587, in releases after 0.22.0), else `null`.
+  mqvpn's `residence_buckets` member (mqvpn#587, in mqvpn 0.22.0), else `null`.
 - §10: rows for the Statistics "Reorder recovery" and "Buffer wait" charts
   and the four reorder rows.
 - §3 / §4 / §8: connection links. `AppSettings.serverPin` (the server-key pin,
@@ -247,7 +267,9 @@ backend (`src-tauri/`) of mqvpn-desktop. The frontend never talks to the mqvpn
 service directly; everything crosses this boundary.
 
 Grounding: written against mqvpn's client management protocol (CMP 1.0,
-mqvpn `docs/client-mgmt-api.md`) served by `mqvpn-desktop.service`, from an
+mqvpn `docs/client-mgmt-api.md`) served by the resident service (Linux unit
+`mqvpn-desktop.service`, macOS LaunchDaemon `dev.mp0rta.mqvpn.client`,
+Windows service `mqvpn`), from an
 mqvpn build whose `system.hello` result carries `instance_id` (`main` after
 mqvpn #584 and #585; planned for v0.22.0). The rev13 settings (Backup split,
 reorder, TCP boost, PMTUD, redundant ports) need mqvpn `main` at commit
@@ -430,7 +452,7 @@ started) is not shown.
 `interfaces` is the OS list of physical Wi-Fi, Ethernet and cellular interfaces, plus one entry per interface that has vanished
 from it (a USB adapter pulled) while mqvpn still reports a path on it, shown
 with `up: false` and its last-known kind and names. mqvpn closes such a path
-(`RTM_DELLINK` → platform drop → `closed`); keeping the row lets the degraded
+(on Linux `RTM_DELLINK` → platform drop → `closed`); keeping the row lets the degraded
 rule, the failover banner and the tray see the loss. It disappears when the
 interface returns, mqvpn drops the path, or the session ends.
 
@@ -589,7 +611,7 @@ The error banner shows `message`, with `detail` as its tooltip.
 One persisted store, backend-owned:
 
 - Linux: `$XDG_CONFIG_HOME/mqvpn-desktop/settings.json` (user-readable only)
-- macOS: `~/Library/Application Support/mqvpn-desktop/settings.json`
+- macOS: `~/Library/Application Support/mqvpn-desktop/settings.json` (user-readable only)
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
 It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). A file
@@ -638,8 +660,9 @@ single-homed in the companion document (§7.3). **[GAP-2] path roles** is
 
 ## 9. Backend ⇄ mqvpn service (M2 architecture)
 
-The client runs as the resident system service `mqvpn-desktop.service`; the
-backend is unprivileged and talks to it over the client management socket
+The client runs as a resident system service (Linux unit
+`mqvpn-desktop.service`, macOS LaunchDaemon `dev.mp0rta.mqvpn.client`,
+Windows service `mqvpn`); the backend is unprivileged and talks to it over the client management socket
 (CMP, mqvpn `docs/client-mgmt-api.md`). **`status.get` is the only source of
 connection, path, scheduler and redundant state and of the stats
 counters**: state and counters come from one reply, so they cannot describe
