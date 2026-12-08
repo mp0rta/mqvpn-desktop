@@ -2,6 +2,7 @@ use crate::model::*;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -9,9 +10,7 @@ use std::path::{Path, PathBuf};
 pub const TUN_NAME: &str = "mqvpn-desktop";
 
 pub fn settings_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    base.join("mqvpn-desktop").join("settings.json")
+    dirs::config_dir().unwrap_or_default().join("mqvpn-desktop").join("settings.json")
 }
 
 pub fn load(path: &Path) -> AppSettings {
@@ -19,8 +18,11 @@ pub fn load(path: &Path) -> AppSettings {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    f.write_all(bytes)
+    let mut o = OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    o.open(path)?.write_all(bytes)
 }
 
 pub fn save(path: &Path, s: &AppSettings) -> Result<(), ApiError> {
@@ -31,6 +33,7 @@ pub fn save(path: &Path, s: &AppSettings) -> Result<(), ApiError> {
     let bytes = serde_json::to_vec_pretty(s).map_err(|e| ApiError::new(ErrorCode::ConfigIo, Some(e.to_string())))?;
     write_private(&tmp, &bytes).map_err(io)?;
     // the tmp file may pre-exist with looser perms; mode() only applies on create
+    #[cfg(unix)]
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(io)?;
     fs::rename(&tmp, path).map_err(io)
 }
@@ -97,8 +100,14 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         d
     }
+    #[cfg(unix)]
     fn mode(p: &Path) -> u32 { fs::metadata(p).unwrap().permissions().mode() & 0o777 }
 
+    #[test] fn settings_file_is_under_the_config_dir() {
+        let p = settings_path();
+        assert!(p.ends_with("mqvpn-desktop/settings.json"));
+        assert_eq!(p.parent().unwrap().parent(), dirs::config_dir().as_deref());
+    }
     #[test] fn config_maps_every_field() {
         let mut s = AppSettings{ server_addr:"198.51.100.7:443".into(), auth_key:Some("k".into()), dns_on:true, ..Default::default() };
         s.scheduler = Scheduler::Minrtt;
@@ -144,6 +153,7 @@ mod tests {
         assert_eq!(load(&p), AppSettings{ dns:"9.9.9.9".into(), ..Default::default() });
         fs::remove_dir_all(d).unwrap();
     }
+    #[cfg(unix)]
     #[test] fn save_is_0600_and_roundtrips() {
         let d = tmp("save"); let p = d.join("sub").join("settings.json");
         let s = AppSettings{ server_addr:"a:1".into(), auth_key:Some("sekret".into()), ..Default::default() };

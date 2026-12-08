@@ -2166,6 +2166,7 @@ dependencies = [
 name = "mqvpn-desktop"
 version = "0.5.0"
 dependencies = [
+ "dirs",
  "gio 0.18.4",
  "serde",
  "serde_json",

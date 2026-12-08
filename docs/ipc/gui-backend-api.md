@@ -526,6 +526,7 @@ The error banner shows `message`, with `detail` as its tooltip.
 One persisted store, backend-owned:
 
 - Linux: `$XDG_CONFIG_HOME/mqvpn-desktop/settings.json` (user-readable only)
+- macOS: `~/Library/Application Support/mqvpn-desktop/settings.json`
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
 It holds `AppSettings` (including `authKey` and `pathRoles`). GUI-only state
