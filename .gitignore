@@ -5,3 +5,5 @@ src-tauri/target/
 src-tauri/gen/
 *.local
 /*.zip
+src-tauri/engine/
+src-tauri/.engine.*/

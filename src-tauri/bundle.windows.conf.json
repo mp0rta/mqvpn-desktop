@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "engine/": "engine/",
+      "windows/service.ps1": "engine/service.ps1"
+    }
+  }
+}
