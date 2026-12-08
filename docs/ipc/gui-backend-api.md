@@ -920,7 +920,7 @@ the requests until the next attach; any other error, such as 1000
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |
 | "Protected · MM:SS" | `connectedAtMs` (frontend clock) |
 | ↓/↑ Mbps cards | `stats-tick.dlMbps/ulMbps` |
-| "Using N of M connections" + bars | `stats-tick.perPath` — carrying = `dlMbps + ulMbps > 1`; share = path rate / total |
+| "Using N of M connections" + bars | N = paths in use whose `status` is `active`, M = paths in use on a connected interface; bars from `stats-tick.perPath`, share = path rate / total |
 | Paths cards: status dot/label | §11 mapping over `path-update` |
 | Paths role segmented (Use / Backup / Off under the Backup split, else Use / Off; Setup: Use / Off under every split) | §11 over `path-update` (`role`, `backup`) and `settings` (split); `set_path_role` → confirmed by `path-update` |
 | Paths intro line | `settings` split: Backup → "Use carries your traffic. Backup stays idle until no Use connection works. Off leaves it out."; else the Use / Off line |

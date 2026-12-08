@@ -64,7 +64,7 @@ test('plural back copy', () => {
   assert.equal(failoverBanner([down(a), down(b)], [a, b], false)?.text, 'Wi-Fi and Cellular are back — sharing traffic across both connections again.');
 });
 
-// Stats: per-direction rate charts (total + one line per carrying path)
+// Stats: per-direction rate charts (total + one line per path in use)
 const wifi = mk({ id: 'en0', kind: 'wifi', name: 'Wi-Fi' });
 const cell = mk({ id: 'pdp0', kind: 'cell', name: 'Cellular' });
 const eth = mk({ id: 'en1', kind: 'eth', name: 'Ethernet' });
@@ -77,13 +77,13 @@ const rates = state({
     { en0: { dl: 20, ul: 2 }, pdp0: { dl: 10, ul: 1 }, en1: { dl: 0, ul: 0 } },
   ],
 });
-test('rate chart: a line per carrying path plus the total, in app path order', () => {
+test('rate chart: a line per path in use plus the total, in app path order', () => {
   const c = rateChart(rates, 'dl');
-  assert.deepEqual(c.paths.map((p) => p.color), ['var(--accent)', 'var(--green)']);
-  assert.deepEqual(c.legend.map((l) => [l.label, l.value]), [['Total', 30], ['Wi-Fi', 20], ['Cellular', 10]]);
+  assert.deepEqual(c.paths.map((p) => p.color), ['var(--accent)', 'var(--green)', 'var(--orange)']);
+  assert.deepEqual(c.legend.map((l) => [l.label, l.value]), [['Total', 30], ['Wi-Fi', 20], ['Cellular', 10], ['Ethernet', 0]]);
 });
 test('upload chart reads the ul side', () => {
-  assert.deepEqual(rateChart(rates, 'ul').legend.map((l) => l.value), [3, 2, 1]);
+  assert.deepEqual(rateChart(rates, 'ul').legend.map((l) => l.value), [3, 2, 1, 0]);
 });
 test('a path missing from a sample plots at zero', () => {
   const c = rateChart({ ...rates, perPath: [{ en0: { dl: 6, ul: 1 } }, rates.perPath[1]] }, 'dl');
@@ -93,9 +93,11 @@ test('y max covers a path peak above the total', () => {
   const s = { ...rates, dl: [10, 5], perPath: [{ en0: { dl: 40, ul: 0 } }, { en0: { dl: 5, ul: 0 } }] };
   assert.equal(rateChart(s, 'dl').yMaxLabel, '48 Mbps max');
 });
-test('idle and unknown paths are not drawn', () => {
-  const s = { ...rates, perPath: rates.perPath.map((p) => ({ ...p, ghost: { dl: 9, ul: 9 } })) };
-  assert.deepEqual(rateChart(s, 'dl').paths.map((p) => p.id), ['en0', 'pdp0']);
+test('an idle path in use is drawn; an idle path that is off or unplugged, and an unknown one, are not', () => {
+  const off = (p: Path) => (p.id === 'en1' ? { ...p, role: 'off' as const } : p.id === 'pdp0' ? { ...p, avail: false } : p);
+  const s = { ...rates, paths: rates.paths.map(off), perPath: rates.perPath.map((p) => ({ en0: { dl: 0, ul: 0 }, ghost: { dl: 9, ul: 9 } })) };
+  assert.deepEqual(rateChart(s, 'dl').paths.map((p) => p.id), ['en0']);
+  assert.deepEqual(rateChart({ ...rates, paths: rates.paths.map(off) }, 'dl').paths.map((p) => p.id), ['en0', 'pdp0']); // carried something: kept
 });
 
 // Settings lock, server scheduler status, engine messages

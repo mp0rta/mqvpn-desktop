@@ -1,6 +1,6 @@
 <script lang="ts">
   import ShareRow from '../components/ShareRow.svelte';
-  import { activePathViews, fmtMbps, statusView } from '../derive';
+  import { activePathViews, fmtMbps, isOk, statusView } from '../derive';
   import { crossedShieldIcon, powerIcon } from '../icons';
   import { app, canConnect, nav, toggleConn } from '../store.svelte';
 
@@ -12,7 +12,8 @@
   const active = $derived(activePathViews(app));
   const dlNow = $derived(app.dl.length ? app.dl[app.dl.length - 1] : 0);
   const ulNow = $derived(app.ul.length ? app.ul[app.ul.length - 1] : 0);
-  const usingCount = $derived(active.filter((p) => p.rate > 1).length);
+  // paths the engine has active, not paths carrying traffic this second
+  const usingCount = $derived(active.filter(isOk).length);
 </script>
 
 <div style="flex: 1; display: flex; flex-direction: column; align-items: center; padding: 26px 20px 16px">
