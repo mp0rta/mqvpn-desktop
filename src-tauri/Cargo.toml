@@ -20,6 +20,10 @@ dirs = "7"
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1"
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] } # GetIfEntry2 needs Ndis
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+netdev = { version = "0.48", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio = "0.18" # already in the tree via gtk; asks D-Bus whether a tray host is running

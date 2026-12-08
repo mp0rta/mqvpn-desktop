@@ -7,15 +7,13 @@ use crate::{netif, settings};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
-
-const SYS_NET: &str = "/sys/class/net";
 
 pub struct Backend {
     core: Mutex<Core>,
@@ -31,7 +29,7 @@ pub struct Backend {
 impl Backend {
     pub fn start() -> Self {
         let settings_file = settings::settings_path();
-        let core = Core::new(settings::load(&settings_file), netif::list_interfaces(Path::new(SYS_NET)));
+        let core = Core::new(settings::load(&settings_file), netif::list_interfaces());
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::sync_channel(1);
         Self {
@@ -117,7 +115,7 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
     let mut next_scan = 0;
     loop {
         if mono() >= next_scan {
-            let ifs = netif::list_interfaces(Path::new(SYS_NET));
+            let ifs = netif::list_interfaces();
             let mut c = lock();
             emit(c.on_interfaces(ifs));
             next_scan = mono() + w.idle_ms(&c);
@@ -207,7 +205,7 @@ pub fn get_snapshot(b: State<'_, Backend>) -> Snapshot {
 pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
     // fresh scan, outside the lock: the list can be 5 s old while hidden, and an unplugged adapter
     // in the config makes mqvpn refuse the session
-    let ifs = netif::list_interfaces(Path::new(SYS_NET));
+    let ifs = netif::list_interfaces();
     let cfg = {
         let mut core = b.core();
         let outs = core.on_interfaces(ifs);

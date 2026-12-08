@@ -282,11 +282,11 @@ export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed
 export type IfKind = 'wifi' | 'cellular' | 'ethernet' | 'other';
 
 export interface NetInterface {
-  ifname: string;        // "wlan0" — join key across this API (§3.1)
+  ifname: string;        // "wlan0" (Linux), "en0" (macOS), the adapter's name such as "Wi-Fi" (Windows) — join key across this API (§3.1)
   kind: IfKind;
   displayName: string;   // "Wi-Fi" / "Ethernet" — backend-derived
   networkName: string | null; // SSID, carrier, or null ("No cable" is UI copy)
-  up: boolean;           // operstate UP with a usable source address
+  up: boolean;           // Linux: operstate UP with a usable source address; macOS, Windows: operational state up
 }
 
 export interface PathSnapshot {
@@ -367,7 +367,7 @@ generates, so GUI-managed sessions never see the empty path name that
 reports without an interface name (possible in a session another program
 started) is not shown.
 
-`interfaces` is the OS list, plus one entry per interface that has vanished
+`interfaces` is the OS list of physical Wi-Fi, Ethernet and cellular interfaces, plus one entry per interface that has vanished
 from it (a USB adapter pulled) while mqvpn still reports a path on it, shown
 with `up: false` and its last-known kind and names. mqvpn closes such a path
 (`RTM_DELLINK` → platform drop → `closed`); keeping the row lets the degraded
