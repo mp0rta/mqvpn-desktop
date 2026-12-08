@@ -651,7 +651,9 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 (secure-by-default), with the setup assistant toggle as designed.
 
 All fields apply at next connect. `role: 'off'` paths are excluded from the
-generated `paths` array.
+generated `paths` array. Within `paths` and within `backup_paths`, interfaces
+that are up come first: the engine starts on the first name and waits 5 s on a
+dead one before it moves on.
 
 **[GAP-1] `ipv6`** is an upstream config addition; syntax and semantics are
 single-homed in the companion document (§7.3). **[GAP-2] path roles** is

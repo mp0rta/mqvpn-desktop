@@ -124,7 +124,10 @@ pub fn with_role(s: &AppSettings, ifname: &str, role: PathRole, backup: Option<b
 }
 
 pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
-    let on = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off);
+    // connected ones first: the engine starts the handshake on the first name and waits 5 s on a dead one
+    let mut on: Vec<_> = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off).collect();
+    on.sort_by_key(|i| !i.up);
+    let on = on.into_iter();
     let (mut paths, mut backups): (Vec<&str>, Vec<&str>) = if backup_mode(s) {
         let (b, p): (Vec<_>, Vec<_>) = on.partition(|i| is_backup(s, i));
         (p.iter().map(|i| i.ifname.as_str()).collect(), b.iter().map(|i| i.ifname.as_str()).collect())
@@ -310,6 +313,11 @@ mod tests {
         assert!(scan_reorder_ports("").is_empty());
         assert_eq!(scan_reorder_ports("4500\u{feff},443"), vec![443]);
     }
+    #[test] fn connected_interfaces_lead_the_paths() {
+        let c = mqvpn_config(&AppSettings::default(), &[eth("en0", false), eth("en1", true), eth("en2", false), eth("en3", true)]);
+        assert_eq!(c["paths"], json!(["en1", "en3", "en0", "en2"]));
+    }
+
     #[test] fn config_backup() {
         let s = AppSettings { scheduler: Scheduler::Failover, ..Default::default() };
         let v = mqvpn_config(&s, &[eth("eth0", true), cell("wwan0")]);
