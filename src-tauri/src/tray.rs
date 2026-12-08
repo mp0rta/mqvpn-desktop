@@ -312,7 +312,7 @@ mod tests {
         NetInterface { ifname: n.into(), kind: IfKind::Ethernet, display_name: d.into(), network_name: None, up }
     }
     fn ps(n: &str, status: Option<PathStatus>) -> PathSnapshot {
-        PathSnapshot { ifname: n.into(), role: PathRole::Use, status, was_active: false }
+        PathSnapshot { ifname: n.into(), role: PathRole::Use, backup: false, status, was_active: false }
     }
     fn snap(conn: ConnState, ifs: Vec<NetInterface>, paths: Vec<PathSnapshot>) -> Snapshot {
         Snapshot {

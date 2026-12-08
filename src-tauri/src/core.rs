@@ -1,6 +1,6 @@
 use crate::counters::{RateMeter, Sample};
 use crate::model::*;
-use crate::settings::role_of;
+use crate::settings::{is_backup, role_of, with_role};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +14,7 @@ pub enum Out {
     ServerScheduler(SchedulerStatus),
     Redundant(RedundantPayload),
     BackendInfo(BackendInfo),
+    Reorder(ReorderStats),
 }
 
 impl Out {
@@ -28,6 +29,7 @@ impl Out {
             Out::ServerScheduler(_) => "server-scheduler",
             Out::Redundant(_) => "redundant",
             Out::BackendInfo(_) => "backend-info",
+            Out::Reorder(_) => "reorder-stats",
         }
     }
 }
@@ -171,16 +173,19 @@ impl Core {
         self.shown_interfaces().iter().map(|i| PathSnapshot {
             ifname: i.ifname.clone(),
             role: role_of(&self.settings, i),
+            backup: is_backup(&self.settings, i),
             status: if live { self.statuses.get(&i.ifname).cloned() } else { None },
             was_active: live && self.was_active.contains(&i.ifname),
         }).collect()
     }
 
     /// Degraded rule: a Use path that carried traffic this session and no longer does.
+    /// Standby is idle by design (Backup split, and again after a failback), not down.
     pub fn down_paths(&self) -> Vec<String> {
         if self.conn != ConnState::On { return vec![]; }
         self.paths().into_iter().zip(self.shown_interfaces())
-            .filter(|(p, i)| p.role == PathRole::Use && p.was_active && !(i.up && p.status == Some(PathStatus::Active)))
+            .filter(|(p, i)| p.role == PathRole::Use && p.was_active
+                && !(i.up && matches!(p.status, Some(PathStatus::Active | PathStatus::Standby))))
             .map(|(p, _)| p.ifname).collect()
     }
 
@@ -377,8 +382,8 @@ impl Core {
         vec![self.path_out()]
     }
 
-    pub fn set_role(&mut self, ifname: &str, role: PathRole) -> Vec<Out> {
-        self.settings.path_roles.insert(ifname.to_string(), role);
+    pub fn set_role(&mut self, ifname: &str, role: PathRole, backup: Option<bool>) -> Vec<Out> {
+        self.settings = with_role(&self.settings, ifname, role, backup);
         vec![self.path_out()]
     }
 }
@@ -612,6 +617,22 @@ mod tests {
         let mut c = core();
         c.apply(&with_paths(&[("enp4s0", Active)], v(1, Reconnecting)), 0);
         assert!(c.paths().iter().all(|p| !p.was_active));
+    }
+    #[test] fn backup_flag_and_standby() {
+        use PathStatus::{Active, Closed, Standby};
+        let wwan = NetInterface { ifname: "wwan0".into(), kind: IfKind::Cellular, display_name: "wwan0".into(), network_name: None, up: true };
+        for scheduler in [Scheduler::Wlb, Scheduler::Failover] {
+            let s = AppSettings { scheduler, ..Default::default() };
+            let c = Core::new(s, vec![ni("enp4s0", true), wwan.clone()]);
+            let b: Vec<_> = c.paths().iter().map(|p| (p.ifname.clone(), p.backup)).collect();
+            assert_eq!(b, [("enp4s0".to_string(), false), ("wwan0".to_string(), true)]);
+        }
+        let mut c = core();
+        c.set_role("enp4s0", PathRole::Use, Some(true));
+        assert!(c.paths()[0].backup);
+        c.apply(&with_paths(&[("enp4s0", Active), ("enp5s0", Active)], v(1, Connected)), 0);
+        c.apply(&with_paths(&[("enp4s0", Standby), ("enp5s0", Closed)], v(1, Connected)), 0);
+        assert_eq!(c.down_paths(), ["enp5s0"], "a standby path is idle by design, not down");
     }
     #[test] fn retry_counts_attempts() {
         let mut c = core();

@@ -3,7 +3,7 @@
 
 use crate::core::{EngineState, EngineView, Link, Record, SchedulerView};
 use crate::counters::{PathSample, Sample};
-use crate::model::{ApiError, EngineMessage, ErrorCode, MsgLevel, PathStatus};
+use crate::model::{ApiError, EngineMessage, ErrorCode, MsgLevel, PathStatus, ReorderStats};
 use serde_json::{json, Value};
 
 pub fn hello_params() -> Value {
@@ -146,6 +146,19 @@ pub fn rpc_error(e: &crate::cmp::RpcError) -> Option<ApiError> {
         _ => ErrorCode::Engine,
     };
     Some(ApiError::new(code, Some(e.message.clone())))
+}
+
+pub fn reorder_stats(result: &Value, now_ms: i64) -> ReorderStats {
+    let n = |k: &str| result[k].as_u64().unwrap_or(0);
+    ReorderStats {
+        epoch_ms: now_ms,
+        delivered: n("delivered"),
+        gap: n("gap"),
+        gap_filled: n("gap_filled"),
+        gap_timeout: n("gap_timeout"),
+        residence_buckets: result["residence_buckets"].as_array().filter(|a| a.len() == 12)
+            .and_then(|a| a.iter().map(Value::as_u64).collect()),
+    }
 }
 
 pub fn generation_of(connect_result: &Value) -> Option<u64> { connect_result["session_generation"].as_u64() }
@@ -383,5 +396,29 @@ mod tests {
         assert_eq!(e(-32603, "internal").unwrap().code, ErrorCode::Engine);
         assert_eq!(generation_of(&json!({"session_generation": 4})), Some(4));
         assert_eq!(generation_of(&json!({})), None);
+    }
+
+    const STATS_REORDER: &str = r#"{
+      "delivered": 120, "too_late_drop": 0, "duplicate_drop": 0, "per_flow_limit_drop": 0, "pool_drop": 0,
+      "reset_discard": 0, "gap": 9, "gap_filled": 7, "gap_timeout": 2, "gap_overflow": 0, "gap_demote": 0,
+      "gap_reset": 0, "ack_demote": 0, "window_slide": 0, "residence_max_us": 0,
+      "buffered_p50_ms": 0.0, "buffered_p99_ms": 0.0,
+      "residence_buckets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    }"#;
+
+    #[test]
+    fn reorder_counters_and_buckets() {
+        let mut r = j(STATS_REORDER);
+        assert_eq!(reorder_stats(&r, 42), ReorderStats {
+            epoch_ms: 42, delivered: 120, gap: 9, gap_filled: 7, gap_timeout: 2, residence_buckets: Some((1..=12).collect()),
+        });
+        r["residence_buckets"] = json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(reorder_stats(&r, 0).residence_buckets, None);
+        r["residence_buckets"] = json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1]);
+        assert_eq!(reorder_stats(&r, 0).residence_buckets, None);
+        r.as_object_mut().unwrap().remove("residence_buckets");
+        assert_eq!(reorder_stats(&r, 0).residence_buckets, None);
+        assert_eq!(reorder_stats(&json!({}), 0),
+            ReorderStats { epoch_ms: 0, delivered: 0, gap: 0, gap_filled: 0, gap_timeout: 0, residence_buckets: None });
     }
 }

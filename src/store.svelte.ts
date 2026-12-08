@@ -1,8 +1,13 @@
 import { isTauri } from '@tauri-apps/api/core';
-import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, SchedulerStatus, Snapshot } from './api';
+import { readText } from '@tauri-apps/plugin-clipboard-manager';
+import type { ApiError, AppSettings, ConnPhase, ConnStateEvent, ParsedLink, SchedulerStatus, Snapshot } from './api';
 import { cmd, start, toPaths, type BackendEvent } from './backend';
-import { connEffects, engineBanner, failoverBanner, redundantBanner, schedulerBanner } from './derive';
-import type { AppState, Banner, Path, Role, Screen, Settings } from './types';
+import {
+  backupMode, connEffects, dirtyPatch, engineBanner, failoverBanner, fieldErrors, gatePatch, linkPatch, redundantBanner, rolePatch, schedulerBanner,
+  settingsLocked, withLink,
+} from './derive';
+import { pushReorder } from './reorder';
+import type { AppState, Banner, Path, Screen, Settings, ShownRole } from './types';
 
 // Inside Tauri the backend events drive the state; in a plain browser the mock
 // tick/connect/failover simulation below stands in for them.
@@ -28,6 +33,14 @@ const DEFAULT_SETTINGS: Settings = {
   redundant: false,
   ipv6: true,
   traySpeed: true,
+  redundantPorts: '',
+  reorderEnabled: false,
+  reorderProfile: 'cellular_bond',
+  reorderPorts: '443',
+  hybridEnabled: false,
+  hybridTcpMode: 'auto',
+  pmtud: false,
+  serverPin: '',
 };
 
 // Real mode shows blanks until get_settings answers; the mock's demo values never leak in.
@@ -111,16 +124,18 @@ function initialState(p: Required<Persisted>): AppState {
     totUl: 0,
     latency: REAL ? null : 24,
     loss: REAL ? null : 0,
+    reorder: { hist: { prev: null, samples: [] }, last: null },
     mqvpnVersion: REAL ? null : '0.17.0',
     messages: [],
     serverScheduler: null,
     paths: REAL ? [] : [
-      { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'iPhone', role: 'use', avail: true, status: null, wasActive: false, base: 96, rate: 0 },
-      { id: 'pdp0', kind: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'use', avail: true, status: null, wasActive: false, base: 44, rate: 0 },
-      { id: 'en1', kind: 'eth', name: 'Ethernet', dev: 'en1', net: 'No cable', role: 'off', avail: false, status: null, wasActive: false, base: 0, rate: 0 },
+      { id: 'en0', kind: 'wifi', name: 'Wi-Fi', dev: 'en0', net: 'iPhone', role: 'use', avail: true, status: null, wasActive: false, backup: false, base: 96, rate: 0 },
+      { id: 'pdp0', kind: 'cell', name: 'Cellular', dev: 'pdp0', net: 'LTE', role: 'use', avail: true, status: null, wasActive: false, backup: true, base: 44, rate: 0 },
+      { id: 'en1', kind: 'eth', name: 'Ethernet', dev: 'en1', net: 'No cable', role: 'off', avail: false, status: null, wasActive: false, backup: false, base: 0, rate: 0 },
     ],
     settings: p.settings,
     keyShown: false,
+    linkPrompt: null,
     advOpen: false,
     msgsOpen: false,
   });
@@ -186,7 +201,7 @@ function countdown(sec: number) {
 // failover banner from the transition, then publishes the new paths. Failover copy
 // only applies to a live session; otherwise it would wipe a teardown error banner.
 export function applyPaths(next: Path[]) {
-  const b = app.conn === 'on' ? failoverBanner(app.paths, next) : undefined;
+  const b = app.conn === 'on' ? failoverBanner(app.paths, next, backupMode(saved)) : undefined;
   if (b !== undefined) setBanner(b, b?.kind === 'ok' ? 3500 : undefined);
   app.paths = next;
 }
@@ -222,10 +237,12 @@ const tick = REAL ? undefined : setInterval(() => {
 }, 500);
 
 export function toggleConn() {
+  const off = app.conn === 'off' || app.conn === 'error';
+  if (off && !canConnect()) return;
   if (REAL) {
     setBanner(null);
-    const off = app.conn === 'off' || app.conn === 'error';
-    (off ? cmd.connect() : cmd.disconnect()).catch((e: ApiError) => {
+    // connect uses the form only once every edit is saved (mobile `HomeScreen.kt`)
+    (off ? flushSettings().then((ok) => (ok ? cmd.connect() : undefined)) : cmd.disconnect()).catch((e: ApiError) => {
       if (e.code === 'invalid-settings') nav('settings');
       errorBanner(e);
     });
@@ -265,15 +282,109 @@ export function simulateDrop() {
 
 export const nav = (screen: Screen) => (app.screen = screen);
 
-export function setRole(id: string, role: Role) {
+/** Setup passes backup = false, so its Use / Off never touches the backup flag. */
+export function setShownRole(id: string, want: ShownRole, backup = backupMode(app.settings)) {
+  const patch = rolePatch(want, backup);
   // real mode: the backend confirms the role via path-update
-  if (REAL) cmd.setPathRole(id, role).catch(errorBanner);
-  else app.paths = app.paths.map((p) => (p.id === id ? { ...p, role } : p));
+  if (REAL) cmd.setPathRole(id, patch.role, patch.backup).catch(errorBanner);
+  else app.paths = app.paths.map((p) => (p.id === id ? { ...p, ...patch } : p));
 }
 
+// What the backend last confirmed. Not the save_settings reply: it omits authKey, and the form may have
+// moved on since the request. Unsaved edits are always dirtyPatch(app.settings, saved).
+let saved = $state<Settings>({ ...persisted.settings });
+export const savedSettings = (): Settings => saved;
+let saving: Promise<boolean> = Promise.resolve(true);
+
+/** Saves every unsaved edit not held back by an error in its own group; false = a save failed (not retried by itself). */
+function sync(): Promise<boolean> {
+  saving = saving.then(async () => {
+    for (;;) {
+      const { now } = gatePatch(dirtyPatch(app.settings, saved), fieldErrors(app.settings));
+      if (!Object.keys(now).length) return true;
+      try {
+        await cmd.saveSettings(now);
+      } catch (e) {
+        errorBanner(e as ApiError);
+        return false;
+      }
+      saved = { ...saved, ...now };
+    }
+  });
+  return saving;
+}
+
+// Unlike mobile, only the invalid field's group is held: the tray connects with the saved settings.
 export function setSettings(patch: Partial<Settings>) {
   app.settings = { ...app.settings, ...patch };
-  if (REAL) cmd.saveSettings(patch).catch(errorBanner);
+  if (REAL) sync();
+  else saved = app.settings; // mock mode has no backend: every edit counts as saved
+}
+
+export const canConnect = (): boolean => !Object.keys(fieldErrors(app.settings)).length;
+
+/** true = every edit is saved. */
+export async function flushSettings(): Promise<boolean> {
+  if (!canConnect()) return false;
+  if (!REAL) return true; // mock mode has no backend to save to
+  await sync();
+  return !Object.keys(dirtyPatch(app.settings, saved)).length;
+}
+
+// ---- connection link (mobile `SettingsViewModel` offerLink / confirmLink / dismissLink) ----
+
+// The parsed link carries the access key, so it stays here and never enters `app`.
+let pendingLink: ParsedLink | null = null;
+
+export async function offerLink(text: string) {
+  if (app.linkPrompt) return;
+  try {
+    const l = await cmd.parseLink(text);
+    if (app.linkPrompt) return; // another paste answered first
+    pendingLink = l;
+    app.linkPrompt = { kind: 'confirm', server: l.serverAddr, pinned: l.serverPin !== '', busy: false, error: null };
+  } catch (e) {
+    if (app.linkPrompt) return;
+    const message = e === 'unusableKey' ? "This link's access key can't be used in the app" : 'This is not a valid mqvpn link';
+    app.linkPrompt = { kind: 'rejected', message };
+  }
+}
+
+/** Reads the clipboard only when asked; an unreadable or empty clipboard is an invalid link. */
+export async function pasteLink() {
+  if (app.linkPrompt) return;
+  // through the plugin: WebKitGTK refuses navigator.clipboard.readText() with NotAllowedError
+  offerLink(await readText().catch(() => ''));
+}
+
+export async function confirmLink() {
+  const shown = app.linkPrompt;
+  const l = pendingLink;
+  if (!l || shown?.kind !== 'confirm' || shown.busy) return;
+  const fail = (error: string) => (app.linkPrompt = { ...shown, busy: false, error });
+  if (settingsLocked(app.conn)) return fail('Disconnect first');
+  // checked on the result without applying it: the form changes only once the backend has the link
+  const first = Object.values(fieldErrors(withLink(app.settings, l)))[0];
+  if (first) return fail(`Fix this in Settings first: ${first}`);
+  app.linkPrompt = { ...shown, busy: true, error: null };
+  const patch = linkPatch(l);
+  try {
+    if (!(await flushSettings())) throw new Error();
+    if (REAL) await cmd.saveSettings(patch);
+  } catch {
+    return fail("Couldn't save the server. Try again."); // fixed text: a save error may quote anything
+  }
+  app.settings = { ...app.settings, ...patch };
+  saved = { ...saved, ...patch };
+  app.keyShown = false;
+  pendingLink = null;
+  app.linkPrompt = null;
+}
+
+export function dismissLink() {
+  if (app.linkPrompt?.kind === 'confirm' && app.linkPrompt.busy) return;
+  pendingLink = null;
+  app.linkPrompt = null;
 }
 
 export const toggleKeyShown = () => (app.keyShown = !app.keyShown);
@@ -322,6 +433,7 @@ function applyConn(e: ConnStateEvent) {
     app.perPath = [];
     app.totDl = 0;
     app.totUl = 0;
+    app.reorder = { hist: { prev: null, samples: [] }, last: null };
     app.elapsed = 0;
     app.paths = app.paths.map((p) => ({ ...p, rate: 0 }));
   }
@@ -332,7 +444,7 @@ function applyConn(e: ConnStateEvent) {
 
 function applyScheduler(st: SchedulerStatus | null) {
   app.serverScheduler = st;
-  const b = schedulerBanner(st, app.settings.redundant);
+  const b = schedulerBanner(st, saved.redundant);
   if (b) setBanner(b, NOTICE_MS);
 }
 
@@ -342,8 +454,10 @@ function applyRedundant(paused: boolean) {
 }
 
 function applySnapshot(s: Snapshot, settings: AppSettings) {
-  const { pathRoles: _, ...rest } = settings;
+  // both are owned by set_path_role: the settings form never holds or saves them
+  const { pathRoles: _r, pathBackup: _b, ...rest } = settings;
   app.settings = { ...app.settings, ...rest, authKey: rest.authKey ?? '' };
+  saved = { ...app.settings };
   app.mqvpnVersion = s.backend.mqvpnVersion;
   sessionSeq = s.sessionSeq; // before applyConn, so it does not wipe s.messages
   applyConn({ conn: s.conn, phase: s.phase, connectedAtMs: s.connectedAtMs, sessionSeq: s.sessionSeq, error: s.error ?? undefined });
@@ -379,6 +493,9 @@ function applyEvent(e: BackendEvent) {
       app.loss = t.lossPct;
       return;
     }
+    case 'reorder-stats':
+      app.reorder = { hist: pushReorder(app.reorder.hist, e.payload), last: e.payload };
+      return;
     case 'reconnect-pending':
       return countdown(e.payload.delaySec);
     case 'backend-error':

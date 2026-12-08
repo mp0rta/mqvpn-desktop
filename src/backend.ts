@@ -8,11 +8,13 @@ import type {
   EngineMessage,
   IfKind,
   NetInterface,
+  ParsedLink,
   PathRole,
   PathSnapshot,
   PathUpdateEvent,
   ReconnectPendingEvent,
   RedundantEvent,
+  ReorderStats,
   SchedulerStatus,
   Snapshot,
   StatsTick,
@@ -25,6 +27,7 @@ export type BackendEvent =
   | { type: 'conn-state'; payload: ConnStateEvent }
   | { type: 'path-update'; payload: PathUpdateEvent }
   | { type: 'stats-tick'; payload: StatsTick }
+  | { type: 'reorder-stats'; payload: ReorderStats }
   | { type: 'reconnect-pending'; payload: ReconnectPendingEvent }
   | { type: 'backend-error'; payload: ApiError }
   | { type: 'engine-message'; payload: EngineMessage }
@@ -33,7 +36,7 @@ export type BackendEvent =
   | { type: 'backend-info'; payload: BackendInfoEvent };
 
 const EVENTS: BackendEvent['type'][] = [
-  'conn-state', 'path-update', 'stats-tick', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler', 'redundant', 'backend-info',
+  'conn-state', 'path-update', 'stats-tick', 'reorder-stats', 'reconnect-pending', 'backend-error', 'engine-message', 'server-scheduler', 'redundant', 'backend-info',
 ];
 
 /** §1.2 startup: subscribe, buffer, snapshot, replay, then live. Resolves to the unlisten-all fn. */
@@ -62,16 +65,22 @@ export async function start(
 
 let chain: Promise<unknown> = Promise.resolve();
 
+// Runs fn after every call chained before it, so saves, role changes and connect reach the backend
+// in call order; a failed call doesn't block later ones.
+function sequenced<T>(fn: () => Promise<T>): Promise<T> {
+  const p = chain.then(fn);
+  chain = p.catch(() => {});
+  return p;
+}
+
 export const cmd = {
-  connect: () => invoke<void>('connect'),
+  connect: () => sequenced(() => invoke<void>('connect')),
   disconnect: () => invoke<void>('disconnect'),
-  setPathRole: (ifname: string, role: PathRole) => invoke<void>('set_path_role', { ifname, role }),
-  // chained so patches reach the backend in call order; a failed save doesn't block later ones
-  saveSettings: (patch: Partial<AppSettings>): Promise<AppSettings> => {
-    const p = chain.then(() => invoke<AppSettings>('save_settings', { patch }));
-    chain = p.catch(() => {});
-    return p;
-  },
+  // backup undefined is dropped on the wire: the stored flag stays (§4)
+  setPathRole: (ifname: string, role: PathRole, backup?: boolean) => sequenced(() => invoke<void>('set_path_role', { ifname, role, backup })),
+  // rejects with a bare LinkReject string (§4)
+  parseLink: (text: string) => invoke<ParsedLink>('parse_link', { text }),
+  saveSettings: (patch: Partial<AppSettings>) => sequenced(() => invoke<AppSettings>('save_settings', { patch })),
 };
 
 const KIND: Record<IfKind, PathKind> = { wifi: 'wifi', cellular: 'cell', ethernet: 'eth', other: 'eth' };
@@ -92,6 +101,7 @@ export function toPaths(ifs: NetInterface[], ps: PathSnapshot[], prev: Path[]): 
       avail: i.up,
       status,
       wasActive: s?.wasActive ?? false,
+      backup: s?.backup ?? false,
       base: 0,
       rate: old?.rate ?? 0,
     };

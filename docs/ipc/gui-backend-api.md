@@ -1,4 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev12)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev13)
 
 Status: **draft for review** · Target: M2 (resident service integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
@@ -6,6 +6,42 @@ Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.m
 lists).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`):
+- §3: `AppSettings` gains `redundantPorts`, `reorderEnabled`,
+  `reorderProfile`, `reorderPorts`, `hybridEnabled`, `hybridTcpMode`, `pmtud`
+  and `pathBackup`; `scheduler` adds `'failover'` (the Backup split);
+  `PathSnapshot.backup` reports whether the interface is a backup.
+- §8: config rows for `backup_paths`, `redundant_ports`, `reorder` /
+  `reorder_rules`, `hybrid` and `pmtud`, each sent only while its feature is
+  on; `save_settings` refuses an invalid redundant or reorder port list, and
+  an invalid stored redundant list is sent as typed so the engine refuses it.
+- The Backup role returns, reversing D8 (rev6): `pathRoles` stays
+  `use` / `off`, and `pathBackup` (absent = cellular) says which interfaces
+  are backups under the Backup split.
+- §4: `set_path_role` takes an optional `backup`; absent leaves the flag
+  as stored, so Off then Use keeps an interface among the backups.
+- §10: a `standby` path is not down (idle by design under Backup, and again
+  after a failback).
+- §11: how the GUI derives Use / Backup / Off from `role`, `backup` and the
+  split.
+- §10 / §11: under the Backup split only a lost primary raises the failover
+  banner; rows for the Paths
+  role control and intro line, the four split rows, the redundant and
+  reorder port fields, TCP boost, packet size, the field errors and the
+  dimmed connect button; the scheduler label maps `failover` → "Backup".
+- Grounding: needs mqvpn `main` at commit 4ef2775 for these keys.
+- §5 / §9.6: `reorder-stats` carries the service's `stats.reorder` counters
+  once a second while `conn` is `on` and `reorderEnabled`; a service without
+  the method is not asked again on that attach. `residenceBuckets` needs
+  mqvpn's `residence_buckets` member (mqvpn#587, in releases after 0.22.0), else `null`.
+- §10: rows for the Statistics "Reorder recovery" and "Buffer wait" charts
+  and the four reorder rows.
+- §3 / §4 / §8: connection links. `AppSettings.serverPin` (the server-key pin,
+  sent as `pin` when non-empty); `parse_link` parses a pasted `mqvpn://` link
+  exactly as mqvpn's `mqvpn_link_parse` does and returns `ParsedLink` or
+  `"invalid"` / `"unusableKey"`. No desktop check of `pin` with
+  `insecure: true`: the engine refuses that session (`CONFIG_INVALID`).
 
 rev11 → rev12 (defects from the service integration, 2026-12-07):
 - §9.1 / §7: the watchdog measures the age of the oldest unanswered request
@@ -127,7 +163,7 @@ rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/20
   `main` (post-v0.17.0; includes redundant mode #388 and scheduler
   negotiation). rev5's claim that v0.17.0 negotiates the scheduler was wrong:
   `request_server_scheduler` / `AllowClientScheduler` landed after the tag.
-- **Backup role removed** (D8): `PathRole = 'use' | 'off'`; a stored/incoming
+- **Backup role removed** (D8; reversed in rev13 by `pathBackup` and the `failover` scheduler): `PathRole = 'use' | 'off'`; a stored/incoming
   `backup` loads as `use`. `pathRoles` defaults to `use` for every kind (no
   cellular→backup default). §11 row 5 (backup ∧ active → "Standby") removed
   and rows renumbered; an engine-reported `standby` still renders "Standby".
@@ -213,7 +249,10 @@ service directly; everything crosses this boundary.
 Grounding: written against mqvpn's client management protocol (CMP 1.0,
 mqvpn `docs/client-mgmt-api.md`) served by `mqvpn-desktop.service`, from an
 mqvpn build whose `system.hello` result carries `instance_id` (`main` after
-mqvpn #584 and #585; planned for v0.22.0). Where the
+mqvpn #584 and #585; planned for v0.22.0). The rev13 settings (Backup split,
+reorder, TCP boost, PMTUD, redundant ports) need mqvpn `main` at commit
+4ef2775ecbb7f33189110a5e1762206a99cc9d20, planned v0.22.0; an older service
+ignores their keys silently. Where the
 GUI needs something mqvpn does not provide today, the item is marked
 **[GAP]** with the planned resolution in the companion document.
 
@@ -274,7 +313,7 @@ export type ConnPhase =
   | 'authenticating'  // CMP authenticating
   | 'tunnelSetup';    // CMP tunnel_ready
 
-export type PathRole = 'use' | 'off'; // a stored/incoming 'backup' loads as 'use'
+export type PathRole = 'use' | 'off'; // a stored/incoming 'backup' loads as 'use'; backups are AppSettings.pathBackup
 
 /** CMP path state: adding → 'pending'; active, standby, degraded, closed as named. */
 export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed';
@@ -292,6 +331,8 @@ export interface NetInterface {
 export interface PathSnapshot {
   ifname: string;
   role: PathRole;            // desired role (backend-owned, persisted)
+  backup: boolean;           // a backup under the Backup split: pathBackup[ifname], absent = kind == 'cellular';
+                             // reported whatever the split, the GUI decides what to show
   status: PathStatus | null; // null when not connected (no mqvpn path exists)
   wasActive: boolean;        // reported active since its status appeared this session;
                              // false when status is null. Drives the degraded rule (§10)
@@ -308,19 +349,38 @@ export interface StatsTick {
   lossPct: number | null;    // datagram loss over the last 5 s; null when nothing was sent (§9.6)
 }
 
+/** parse_link's result; goes only to the settings form (it carries the key). */
+export interface ParsedLink {
+  serverAddr: string;        // "host:port", an IPv6 host in brackets; port 443 when the link has none
+  authKey: string;           // percent-decoded
+  serverPin: string;         // "" when the link has no pin
+}
+
+/** parse_link's error: not a valid link, or a key that is not valid UTF-8 or has whitespace at either end. */
+export type LinkReject = 'invalid' | 'unusableKey';
+
 export interface AppSettings {
   serverAddr: string;        // "203.0.113.10:443"
   tlsServerName: string;     // "" = verify against serverAddr's host
   authKey?: string;          // ONLY present in get_settings responses (§4)
   insecure: boolean;
+  serverPin: string;         // server-key pin from a connection link (43-char base64url); "" = none (default)
   killSwitch: boolean;
   autoReconnect: boolean;    // reconnect_interval fixed at 5 s (UI copy says so)
   dnsOn: boolean;
   dns: string;               // "1.1.1.1"
-  scheduler: 'wlb' | 'minrtt'; // a stored 'backup_fec' loads as 'wlb'
+  scheduler: 'wlb' | 'minrtt' | 'failover'; // a stored 'backup_fec' loads as 'wlb'
   redundant: boolean;        // duplicate upload UDP on every path (default false)
+  redundantPorts: string;    // "" = all UDP; else ≤ 16 comma-separated ports 1–65535, under 255 chars (default "")
+  reorderEnabled: boolean;   // default false
+  reorderProfile: 'cellular_bond' | 'fiber_lte'; // default 'cellular_bond'
+  reorderPorts: string;      // default "443"; bad tokens ignored, first 16 distinct ports used
+  hybridEnabled: boolean;    // TCP boost (default false)
+  hybridTcpMode: 'auto' | 'stream' | 'raw'; // default 'auto'
+  pmtud: boolean;            // default false
   ipv6: boolean;             // [GAP-1] → companion §7.3
   pathRoles: Record<string, PathRole>; // ifname → role
+  pathBackup: Record<string, boolean>; // ifname → backup; absent = kind == 'cellular'
   traySpeed: boolean;        // ↓↑ Mbps beside the tray icon (default true)
 }
 
@@ -381,13 +441,14 @@ interface returns, mqvpn drops the path, or the session ends.
 | `get_snapshot` | — | `Snapshot` | Called on mount / reload after subscribing (§1.2). Never fails; degraded fields are `null`. |
 | `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
-| `set_path_role` | `{ ifname, role }` | `()` | Persists the desired role; applies at the next connect (below). Confirmed via `path-update`. |
+| `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
+| `parse_link` | `{ text }` | `ParsedLink` | Trims `text`, then parses it as mqvpn's `mqvpn_link_parse` does (`mqvpn://HOST[:PORT]?key=…[&pin=…]`, only `key` and `pin`, anything malformed or ambiguous refused). Fails with `LinkReject` (a bare string, not an `ApiError`). Reads no state, saves nothing, logs nothing; the result goes only to the settings form, never into an event, error or log line. Applying it is a `save_settings`. |
 | `save_settings` | `{ patch: Partial<AppSettings> }` | `AppSettings` | Merge-write to the settings store (§8). Returns effective settings (`authKey` absent). Fields apply at next connect (§8); a live session is never disturbed. |
 
 `set_path_role` behavior: the role is persisted and reflected in
-`path-update`; **membership** (`off` ⇄ `use`) applies at next connect; the
-engine's traffic placement is unchanged until then. The UI renders the
+`path-update`; **membership** (`off` ⇄ `use`) and a change of the backup
+flag apply at next connect; the engine's traffic placement is unchanged until then. The UI renders the
 desired role (see §11 approximation note). CMP 1.0 has no method to change a
 path's role live; companion §5.6 remains the proposal for one.
 
@@ -405,6 +466,7 @@ Rules:
 | `conn-state` | `{ conn, phase, connectedAtMs, sessionSeq, error? }` | On every change of `conn`, `phase`, `connectedAtMs` or `sessionSeq`, and to deliver a failure's error. `error` (an `ApiError`) present when `conn` is `'error'` (the link error; a `sessionSeq` change while `conn` stays `'error'` carries none), or when entering `'off'`/`'reconnecting'` due to a failure (§9.4). |
 | `path-update` | `{ paths: PathSnapshot[], interfaces: NetInterface[] }` | Full arrays, on any path/interface change (link up/down, role change, status change). N ≤ 8 (`MQVPN_MAX_PATHS`), so full-array is cheap and removes ordering bugs. |
 | `stats-tick` | `StatsTick` | About every 500 ms while `conn === 'on'`, from the service's counters (§9.6). Stops in every other state. |
+| `reorder-stats` | `{ epochMs, delivered, gap, gapFilled, gapTimeout, residenceBuckets }` | About every 1000 ms while `conn === 'on'` and `reorderEnabled`, from the service's `stats.reorder` (§9.6). None from a service without the method. |
 | `reconnect-pending` | `{ delaySec, attempt }` | When the service schedules a retry (a new `next_retry_at`). `delaySec` = time to it, rounded up. `attempt` is backend-counted: +1 per new retry time, 0 again once connected or in a new session. UI shows the retry countdown in the red banner. |
 | `backend-error` | `ApiError` | Any failure not tied to a `conn-state` transition: settings write failed, the service refused a `connect`, `connect` while the backend is not attached, a session failure that leaves `conn` at `off` (§9.4). |
 | `engine-message` | `EngineMessage` | One per event-log record that carries a message (§9.4), in order. An append, not full state: the frontend appends it to its list (cap 200, drop oldest). |
@@ -414,8 +476,9 @@ Rules:
 
 Invariants:
 
-- `stats-tick` fires **only** in `on`. A frontend receiving one in another
-  state ignores it (races at disconnect are possible).
+- `stats-tick` and `reorder-stats` fire **only** in `on`. A frontend
+  receiving a `stats-tick` in another state ignores it (races at disconnect
+  are possible).
 - After `conn-state{ conn:'off' }`, path `status` fields become `null` in the
   next `path-update`; desired `role`s persist.
 - **Session scope is `sessionSeq`.** It is a counter local to this app run,
@@ -529,7 +592,7 @@ One persisted store, backend-owned:
 - macOS: `~/Library/Application Support/mqvpn-desktop/settings.json`
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
-It holds `AppSettings` (including `authKey` and `pathRoles`). GUI-only state
+It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). GUI-only state
 (theme, setupDone) stays in the frontend's `localStorage`: no §4 command
 carries it. The mqvpn client config is a **JSON object generated at
 `connect` time** from `AppSettings` and sent as the `config` member of
@@ -543,13 +606,18 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `tlsServerName` | `""` | `tls_server_name`, trimmed, present iff non-empty — the name the certificate is checked against (and SNI); empty means `serverAddr`'s host |
 | `authKey` | — (setup) | `auth_key` |
 | `insecure` | `false`* | `insecure` |
+| `serverPin` | `""` | `pin`, present iff non-empty. No check against `insecure: true`: the engine refuses both together (`CONFIG_INVALID`) |
 | `killSwitch` | `true` | `kill_switch` |
 | `autoReconnect` | `true` | `reconnect` + `reconnect_interval: 5` |
 | `dnsOn`, `dns` | `true`, `"1.1.1.1"` | `dns: [dns]` present iff `dnsOn`; `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address literal (`invalid-settings`) |
-| `scheduler` | `"wlb"` | `scheduler` + `request_server_scheduler: true` — mqvpn (v0.18.0+) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = true`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler`, from `status.get` (§9.3). |
-| `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; no RedundantPorts). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`. |
+| `scheduler` | `"wlb"` | `scheduler` (`wlb` / `minrtt` / `failover`) + `request_server_scheduler: true` — mqvpn (v0.18.0+) negotiates per connection; the client's choice affects downloads only when the server allows it (`[Multipath] AllowClientScheduler = true`), otherwise the server's choice wins (the GUI says so, §10; uploads still follow the client's). The effective scheduler arrives as `server-scheduler` / `Snapshot.serverScheduler`, from `status.get` (§9.3). |
+| `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; only the `redundantPorts` when set). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`, Backup = `{failover, false}`. |
 | — (follows `redundant`) | — | `cc: "bbr"` when `redundant`, else `"bbr2"` (mqvpn's default) — mqvpn recommends `bbr` with redundant mode: `bbr2` slows a path after random losses, which can leave it too slow for its full copy. Covers what the client sends; the server keeps its own for downloads. |
-| `pathRoles` | `use` for every kind (the Backup role is not offered) | `paths`: the `use` members |
+| `redundantPorts` | `""` | `redundant_ports: "4200,9000"` (the distinct ports, joined with `,`), present iff `redundant` and the list is non-empty. `save_settings` refuses an invalid list while `redundant` is on: `detail` "redundantPorts: Enter ports as a comma-separated list (1-65535)". An invalid stored list (a hand-edited file) is sent as its trimmed text, so the engine refuses the config rather than duplicating all UDP |
+| `pathRoles`, `pathBackup` | `use` for every kind; backup = cellular | Backup split (`scheduler: failover`, `redundant: false`): `paths` = the `use` members that are not backups, `backup_paths` = those that are (present iff non-empty). Any other split: `paths` = every `use` member. The engine keeps 8 names, `paths` first (`MQVPN_MAX_PATHS`), under every split: of P primaries and B backups (B = 0 outside Backup) the backend keeps p = 0 if P = 0, else min(P, max(1, 8 − min(B, 8))) primaries and min(B, 8 − p) backups, the first of each. Spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md` "Split choice and Backup" |
+| `reorderEnabled`, `reorderProfile`, `reorderPorts` | `false`, `cellular_bond`, `"443"` | iff `reorderEnabled`: `reorder: {"enabled": true}` and `reorder_rules: [{"proto":"udp","port":P,"profile":PROFILE}, …]` for the first 16 distinct valid ports. `save_settings` refuses no valid port while on: `detail` "reorderPorts: Enter at least one valid port" |
+| `hybridEnabled`, `hybridTcpMode` | `false`, `auto` | iff `hybridEnabled`: `hybrid: {"enabled": true, "tcp": MODE}` |
+| `pmtud` | `false` | `pmtud: true` iff on |
 | — | — | `mode: "client"`, `tun_name: "mqvpn-desktop"`, `log_level: "info"` (fixed; the TUN name is not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use: the two cannot both run with the same name) |
 | `traySpeed` | `true` | — (the backend's tray reads it; changeable while connected) |
 | `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
@@ -562,9 +630,9 @@ generated `paths` array.
 
 **[GAP-1] `ipv6`** is an upstream config addition; syntax and semantics are
 single-homed in the companion document (§7.3). **[GAP-2] path roles** is
-**dropped (2026-10-18): the GUI no longer offers Backup**; the companion's
-§7.1/§7.2 remain as an upstream proposal that mqvpn-desktop no longer
-needs.
+**dropped (2026-10-18)**; since rev13 Backup is the `failover` scheduler with
+`backup_paths`, which mqvpn provides (spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`), so the companion's
+§7.1/§7.2 remain only as an upstream proposal that mqvpn-desktop does not need.
 
 ## 9. Backend ⇄ mqvpn service (M2 architecture)
 
@@ -797,11 +865,24 @@ clock did not advance; the latter leaves the last tick in place.
   samples of the last 5 s; `null` when nothing was sent.
 - A counter that goes backwards counts as 0.
 
+`reorder-stats`: while the last `status.get` showed `conn` `on` and
+`reorderEnabled` is set, a `status.get` sent at least 1000 ms after the last
+`stats.reorder` also sends one, never while one is unanswered. Each reply is
+one event: `epochMs` is when it arrived; `delivered`, `gap`, `gapFilled` and
+`gapTimeout` are the members `delivered`, `gap`, `gap_filled` and
+`gap_timeout` (a missing one reads 0), cumulative for the service's current
+connection, so a decrease means a new connection. `residenceBuckets` is
+`residence_buckets`, the 12 cumulative wait-histogram counts, or `null` when
+the member is not an array of 12 unsigned integers (a service older than it).
+An error reply raises no error. JSON-RPC `-32601` (method not found) stops
+the requests until the next attach; any other error, such as 1000
+`unavailable` between sessions, is dropped and the next one goes out as usual.
+
 ## 10. Traceability — every mock element has a data source
 
 | Mock element (design README) | API source |
 |---|---|
-| Title-bar status dot (and tray icon) | `conn-state.conn` (+ degraded: while `on`, a `use` path with `wasActive` that is no longer active — interface down or status not `active` — from `path-update`; a path that never became active does not count) |
+| Title-bar status dot (and tray icon) | `conn-state.conn` (+ degraded: while `on`, a `use` path with `wasActive` that is no longer active — interface down or status neither `active` nor `standby` (idle by design) — from `path-update`; a path that never became active does not count) |
 | Tray icon + Connect/Disconnect menu (M3) | same sources as title dot; menu → `connect`/`disconnect` |
 | Home connect button / status title | `conn-state` |
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |
@@ -809,24 +890,46 @@ clock did not advance; the latter leaves the last tick in place.
 | ↓/↑ Mbps cards | `stats-tick.dlMbps/ulMbps` |
 | "Using N of M connections" + bars | `stats-tick.perPath` — carrying = `dlMbps + ulMbps > 1`; share = path rate / total |
 | Paths cards: status dot/label | §11 mapping over `path-update` |
-| Use/Off segmented | `set_path_role` → confirmed by `path-update` |
-| Settings lock | `conn-state.conn` ∈ {`connecting`, `on`, `reconnecting`}: every Settings control and the Paths Use/Off control are disabled, and Settings shows "Disconnect to change settings." at the top |
-| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", anything else → the raw name; `<requested label>` is "Redundant" when `settings.redundant` (it requests `minrtt`). Both banners auto-dismiss after 8 s and are soft (a generic error may replace them) |
-| Settings "✓ applied by the server" | `serverScheduler` while connected, on the selected "How traffic is split" row: equal → "✓ applied by the server" (`--t2`); different → "not applied by the server" (`--orange`); unknown (`null`) or not connected → nothing |
+| Paths role segmented (Use / Backup / Off under the Backup split, else Use / Off; Setup: Use / Off under every split) | §11 over `path-update` (`role`, `backup`) and `settings` (split); `set_path_role` → confirmed by `path-update` |
+| Paths intro line | `settings` split: Backup → "Use carries your traffic. Backup stays idle until no Use connection works. Off leaves it out."; else the Use / Off line |
+| Settings lock | `conn-state.conn` ∈ {`connecting`, `on`, `reconnecting`}: every Settings control and the Paths role control are disabled, and Settings shows "Disconnect to change settings." at the top |
+| Server scheduler warning banner | `serverScheduler`: `server == null` → warn "The server doesn't report its traffic mode — your choice may only affect uploads."; `server != requested` → warn "The server kept `<server label>` — your `<requested label>` setting isn't applied. Check AllowClientScheduler on the server."; equal → no banner. Labels: `wlb` → "Throughput", `minrtt` → "Low latency", `failover` → "Backup", anything else → the raw name; `<requested label>` is "Redundant" when `settings.redundant` (it requests `minrtt`). Both banners auto-dismiss after 8 s and are soft (a generic error may replace them) |
+| Settings "✓ applied by the server" | `serverScheduler` while connected, on the "How traffic is split" row of the saved split (the selected row unless an edit is held back or a save failed): equal → "✓ applied by the server" (`--t2`); different → "not applied by the server" (`--orange`); unknown (`null`) or not connected → nothing |
+| Settings "How traffic is split" rows | `settings.scheduler` + `redundant` (§8 radio): Throughput, Low latency, Redundant, Backup |
+| Settings Redundant "UDP ports" field | `settings.redundantPorts`, shown under the selected Redundant row; helper "Leave empty to copy all UDP. Up to 16 ports, comma-separated." or the field error (frontend rule, same as `save_settings`) |
+| Settings "Choose backup connections ›" | frontend-only: under the selected Backup row, switches to Paths |
+| Settings "Smooth out packet order" + Profile, "UDP ports" | `settings.reorderEnabled` / `reorderProfile` / `reorderPorts`; open while on; field error or helper "Comma-separated, e.g. 443"; warnings (`--orange`) "Only the first 16 ports take effect" (more than 16 distinct valid ports) and "Invalid ports ignored: …" (frontend scan of the text) |
+| Settings "TCP boost" + "TCP mode" | `settings.hybridEnabled` / `hybridTcpMode`; caption "Carry TCP over its own lane — `<Auto\|Stream\|Raw>`"; open while on |
+| Settings "Adjust packet size automatically" | `settings.pmtud` |
+| Settings field errors (`--red`) and Home connect dimmed | frontend rule (§8, as `save_settings` checks): an invalid field holds back its own group from saving; while any field is invalid and `conn` is `off`/`error`, the connect button is at 50 % opacity and does nothing |
 | Settings "Engine messages (N)" list | `Snapshot.messages` + `engine-message`; newest first; row = time `HH:MM:SS` from `epochMs`, level dot (error `--red`, warn `--orange`, info `--t2`), `text`; empty → "No messages." |
 | Redundant banners | `redundant` (and `Snapshot.redundantPaused` on load): `paused: true` → warn "Redundant paused — no connection can carry your uploads alone, so each packet is sent once until one can."; `paused: false` while `on` → ok "Redundant resumed — sending copies on every connection again."; `paused: false` in any other state → no banner (mqvpn resets the pause without notice when the session leaves `connected`) |
 | Engine message banners | `engine-message` with `notify: true` → error "mqvpn reported an error — see Engine messages in Settings." / warn "mqvpn reported a warning — see Engine messages in Settings.". The generic two auto-dismiss after 8 s and fill an empty slot only, except that a generic error also replaces a generic warning or a scheduler banner; they never replace failover, reconnect, TLS, redundant or another generic error banner |
-| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over |
+| Failover banner | derived: a `use` path leaves `active` while `on` (frontend rule). Copy: "`<lost>` lost — traffic continues on `<remaining>`." / "`<path>` is back — sharing traffic across both connections again."; names are the interface display name, or the ifname when two paths share one; several names join with " and "; no remaining path → no failover banner, the reconnect banner takes over; under the Backup split only a non-backup path is announced: its loss shows the "lost" copy while a backup is `active` or `standby`, its return clears the banner without the "is back" copy, and a backup leaving or returning to `active` shows nothing (the Paths status and rate bar carry that) |
 | Reconnect banner + countdown | `reconnect-pending` |
 | Stats Download/Upload charts + details | `stats-tick` — totals from `dlMbps`/`ulMbps`, one line per path from `perPath[].dlMbps`/`ulMbps` (60-sample ring, frontend) |
+| Stats "Reorder recovery" / "Buffer wait" charts | `reorder-stats` (frontend history of the last 30 s, one sample per event; emitted by the backend only in `on` (§5); the first event, and one where any counter or bucket went down, is a new baseline with no sample; cleared on a `sessionSeq` change). Recovery: stacked bars of Δ`gapFilled` / Δt (`--green`, "recovered") and Δ`gapTimeout` / Δt (`--red`, "lost"), legend "%.1f/s" of the last sample, top label "<N>/s". Wait: paired bars of the p50 (`--accent`) and p99 (`--orange`) wait of each second from the `residenceBuckets` deltas (bucket 0 excluded), the overflow bucket drawn at 512 ms and shown ">512 ms"; `residenceBuckets` `null` → no wait bars and "-"; top label on the 1-2-5 ladder in ms. Shown while `on`, `settings.reorderEnabled` and at least one `reorder-stats` arrived this session, so a service without `stats.reorder` leaves them out |
+| Stats "Packets delivered", "Out-of-order gaps", "Recovered in buffer", "Lost to timeout" | the last `reorder-stats` `delivered` / `gap` / `gapFilled` / `gapTimeout`, with thousands separators; shown with the reorder charts |
 | Stats Latency / Packet loss | `stats-tick.latencyMs` / `lossPct` — real values from the service's per-path srtt and datagram counters (§9.6); `null` → "—" |
 | Settings rows | `get_settings` / `save_settings` |
+| "Paste connection link" (Settings → Server, Setup server step) | frontend reads the clipboard only when clicked → `parse_link`; enabled while connected. `"invalid"` → dialog "This is not a valid mqvpn link", `"unusableKey"` → "This link's access key can't be used in the app" (button "OK"); a second paste while a dialog is shown is ignored |
+| Link dialog "Add this server?" | the `parse_link` result, kept outside the view state (it carries the key): "Server" `serverAddr`, "Security" "Server key pinned" (`serverPin` non-empty) / "Verified by certificate"; "This replaces your current server (`<settings.serverAddr>`)." when one is set; while the Settings lock holds, "Disconnect first" (`--orange`) and "Use server" disabled. "Use server": settings invalid with the link applied → "Fix this in Settings first: `<first field error>`"; else earlier edits are saved, then one `save_settings` with `serverAddr`, `authKey`, `serverPin`, `insecure: false`, `tlsServerName: ""`; the form changes only after it succeeds (and hides a shown key); a failed save → "Couldn't save the server. Try again." and nothing changes. "Cancel" / Escape close it, except while saving |
+| "Server key pinned" + "Remove" (Settings → Server, Setup) | `settings.serverPin` non-empty: replaces the "Trust self-signed certificate" row; "Remove" saves `serverPin: ""` |
 | Server footer | `settings.serverAddr` |
 | Setup step 3 interface list | `Snapshot.interfaces` + `path-update` |
 | "mqvpn 0.5.0 · MASQUE…" fine print | `Snapshot.backend.mqvpnVersion` + `backend-info` |
 | Demo: simulate a Wi‑Fi drop (dev builds) | frontend-only: dev builds retain the mock store's simulation; not a backend API (an unprivileged backend cannot induce a real drop) |
 
 ## 11. Path presentation mapping (normative)
+
+Role shown: `off` when `role == 'off'`; otherwise, while the split on screen
+is Backup (`scheduler: failover`, `redundant: false`), "Backup" when
+`backup`, else "Use"; under any other split "Use" (`backup` is kept, not
+shown). Setting "Backup" sends `{ role: 'use', backup: true }`, "Use" under
+Backup `{ role: 'use', backup: false }`, "Off" `{ role: 'off' }`; Use / Off
+outside Backup and on Setup send no `backup`. Under Backup a backup leaving or
+returning to `active` raises no failover banner (§10); its row here carries
+the change.
 
 Evaluated top-down per path; first match wins:
 
@@ -835,7 +938,7 @@ Evaluated top-down per path; first match wins:
 | 1 | `interfaces[ifname].up == false` | "Not connected" (dimmed) |
 | 2 | `role == 'off'` | "Off" |
 | 3 | `status ∈ {degraded, closed}` (interface up) | "Lost" |
-| 4 | `on` ∧ `status == 'standby'` | "Standby" *(engine-reported only; the GUI has no Backup role)* |
+| 4 | `on` ∧ `status == 'standby'` | "Standby" *(engine-reported; a backup path stays `standby` also while it carries traffic)* |
 | 5 | `on` ∧ `status == 'active'` | "Active" |
 | 6 | otherwise (`pending`, or session not on) | "Ready" |
 

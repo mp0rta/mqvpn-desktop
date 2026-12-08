@@ -1,5 +1,5 @@
-import type { ConnStateEvent, EngineMessage, SchedulerStatus } from './api';
-import type { AppState, Banner, ConnState, Path, PathKind } from './types';
+import type { ConnStateEvent, EngineMessage, ParsedLink, SchedulerStatus } from './api';
+import type { AppState, Banner, ConnState, Path, PathKind, Role, Settings, ShownRole } from './types';
 
 // Presentation logic lifted from the mock's renderVals().
 
@@ -33,9 +33,125 @@ export function pathStatus(conn: ConnState, p: Path): { label: string; dot: stri
 
 export const isOk = (p: Path): boolean => p.avail && p.status === 'active';
 
+/** A waiting backup (standby) is not down while its interface is up (§10). */
+export const isUp = (p: Path): boolean => p.avail && (p.status === 'active' || p.status === 'standby');
+
 /** Degraded rule: a `use` path that carried traffic this session and no longer does. */
 export function downPaths(s: AppState): Path[] {
-  return s.conn === 'on' ? s.paths.filter((p) => p.role === 'use' && p.wasActive && !isOk(p)) : [];
+  return s.conn === 'on' ? s.paths.filter((p) => p.role === 'use' && p.wasActive && !isUp(p)) : [];
+}
+
+// ---- split choice and Use / Backup / Off (mobile `DemoSettings.splitChoice`, `withRole`) ----
+
+export type Split = 'throughput' | 'lowLatency' | 'redundant' | 'backup';
+
+export function splitOf(s: Pick<Settings, 'scheduler' | 'redundant'>): Split {
+  if (s.redundant) return 'redundant';
+  return s.scheduler === 'failover' ? 'backup' : s.scheduler === 'wlb' ? 'throughput' : 'lowLatency';
+}
+
+export const SPLIT_PATCH: Record<Split, Pick<Settings, 'scheduler' | 'redundant'>> = {
+  throughput: { scheduler: 'wlb', redundant: false },
+  lowLatency: { scheduler: 'minrtt', redundant: false },
+  redundant: { scheduler: 'minrtt', redundant: true },
+  backup: { scheduler: 'failover', redundant: false },
+};
+
+export const backupMode = (s: Pick<Settings, 'scheduler' | 'redundant'>): boolean => splitOf(s) === 'backup';
+
+/** §11: Backup is shown only under the Backup split; elsewhere the flag is kept, not shown. */
+export function shownRole(p: Pick<Path, 'role' | 'backup'>, backup: boolean): ShownRole {
+  if (p.role === 'off') return 'off';
+  return backup && p.backup ? 'backup' : 'use';
+}
+
+/** Off and Use outside Backup send no flag, so the stored one stays. */
+export function rolePatch(want: ShownRole, backup: boolean): { role: Role; backup?: boolean } {
+  if (want === 'off') return { role: 'off' };
+  if (want === 'backup') return { role: 'use', backup: true };
+  return backup ? { role: 'use', backup: false } : { role: 'use' };
+}
+
+// ---- port fields and the save rule (Rust `settings.rs` checks the same two rules) ----
+
+/** JS `trim` minus U+FEFF, i.e. Rust `settings::trim` and mobile Kotlin `trim`: White_Space without U+0085. */
+const WS = /[^\S\ufeff]/;
+const trim = (t: string): string => {
+  let a = 0, b = t.length;
+  while (a < b && WS.test(t[a])) a++;
+  while (b > a && WS.test(t[b - 1])) b--;
+  return t.slice(a, b);
+};
+
+const port = (t: string): number | null => {
+  const n = /^\+?\d+$/.test(trim(t)) ? Number(trim(t)) : 0;
+  return n >= 1 && n <= 65535 ? n : null;
+};
+
+/** Lenient, as mobile's `ReorderPlan.kt`: `valid` = distinct ports in order, `invalid` = the bad tokens. */
+export function scanReorderPorts(text: string): { valid: number[]; invalid: string[] } {
+  const valid: number[] = [];
+  const seen = new Set<number>();
+  const invalid: string[] = [];
+  for (const tok of text.split(',')) {
+    const p = port(tok);
+    if (p === null) {
+      if (trim(tok)) invalid.push(trim(tok));
+    } else if (!seen.has(p)) {
+      seen.add(p);
+      valid.push(p);
+    }
+  }
+  return { valid, invalid };
+}
+
+/** All-or-nothing, as Rust `parse_redundant_ports`: blank = all UDP; ≤ 16 ports, under 255 chars. */
+export function redundantPortsOk(text: string): boolean {
+  const t = trim(text);
+  if (!t) return true;
+  const tokens = t.split(',');
+  return t.length < 255 && tokens.length <= 16 && tokens.every((x) => port(x) !== null);
+}
+
+export function fieldErrors(s: Settings): { reorderPorts?: string; redundantPorts?: string } {
+  return {
+    ...(s.reorderEnabled && !scanReorderPorts(s.reorderPorts).valid.length ? { reorderPorts: 'Enter at least one valid port' } : {}),
+    ...(s.redundant && !redundantPortsOk(s.redundantPorts) ? { redundantPorts: 'Enter ports as a comma-separated list (1-65535)' } : {}),
+  };
+}
+
+/** The keys an error in each field holds back: the field and the switch that turns it on. */
+export const GATES: Record<'redundantPorts' | 'reorderPorts', (keyof Settings)[]> = {
+  redundantPorts: ['scheduler', 'redundant', 'redundantPorts'],
+  reorderPorts: ['reorderEnabled', 'reorderPorts'],
+};
+
+export function gatePatch(
+  patch: Partial<Settings>,
+  errors: ReturnType<typeof fieldErrors>,
+): { now: Partial<Settings>; held: Partial<Settings> } {
+  const gated = (Object.keys(GATES) as (keyof typeof GATES)[]).filter((k) => errors[k]).flatMap((k) => GATES[k]);
+  const now: Partial<Settings> = {};
+  const held: Partial<Settings> = {};
+  for (const [k, v] of Object.entries(patch)) Object.assign(gated.includes(k as keyof Settings) ? held : now, { [k]: v });
+  return { now, held };
+}
+
+export function dirtyPatch(form: Settings, saved: Settings): Partial<Settings> {
+  return Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== saved[k as keyof Settings]));
+}
+
+/** The server part a link replaces (mobile `DemoSettings.withLink`). */
+export const linkPatch = (l: ParsedLink): Partial<Settings> => ({
+  serverAddr: l.serverAddr, authKey: l.authKey, serverPin: l.serverPin, insecure: false, tlsServerName: '',
+});
+
+export const withLink = (s: Settings, l: ParsedLink): Settings => ({ ...s, ...linkPatch(l) });
+
+export function reorderCaption(s: Settings): string {
+  const ports = trim(s.reorderPorts);
+  const base = 'Re-order packets that arrive mixed-up across connections';
+  return ports ? `${base} (UDP ${ports.includes(',') ? 'ports' : 'port'} ${ports})` : base;
 }
 
 export const displayName = (paths: Path[], p: Path): string =>
@@ -44,18 +160,23 @@ export const displayName = (paths: Path[], p: Path): string =>
 const names = (paths: Path[], all: Path[]) => paths.map((p) => displayName(all, p)).join(' and ');
 
 /** undefined = no change, null = clear the banner. */
-export function failoverBanner(prev: Path[], next: Path[]): Banner | null | undefined {
+export function failoverBanner(prev: Path[], next: Path[], backup: boolean): Banner | null | undefined {
   const prevOf = (p: Path) => prev.find((o) => o.id === p.id);
-  const lost = next.filter((p) => p.role === 'use' && !isOk(p) && prevOf(p) && isOk(prevOf(p)!));
+  // Under Backup only a primary is announced: a backup going idle, lost or back is the plan (§10).
+  const watched = (p: Path) => p.role === 'use' && !(backup && p.backup);
+  const lost = next.filter((p) => watched(p) && !isOk(p) && prevOf(p) && isOk(prevOf(p)!));
   if (lost.length) {
-    const remaining = next.filter((p) => p.role === 'use' && isOk(p));
+    // a backup may still read standby in the snapshot that reports the loss
+    const remaining = next.filter((p) => p.role === 'use' && (backup ? isUp(p) : isOk(p)));
     return remaining.length
       ? { kind: 'warn', text: `${names(lost, next)} lost — traffic continues on ${names(remaining, next)}.` }
       : null;
   }
-  const back = next.filter((p) => isOk(p) && prevOf(p)?.wasActive && !isOk(prevOf(p)!));
+  const back = next.filter((p) => (!backup || watched(p)) && isOk(p) && prevOf(p)?.wasActive && !isOk(prevOf(p)!));
   if (back.length)
-    return { kind: 'ok', text: `${names(back, next)} ${back.length > 1 ? 'are' : 'is'} back — sharing traffic across both connections again.` };
+    return backup // nothing is shared under Backup: the primary's return only clears the notice
+      ? null
+      : { kind: 'ok', text: `${names(back, next)} ${back.length > 1 ? 'are' : 'is'} back — sharing traffic across both connections again.` };
   return undefined;
 }
 
@@ -125,7 +246,7 @@ export const settingsLocked = (conn: ConnState): boolean =>
   conn === 'connecting' || conn === 'on' || conn === 'reconnecting';
 
 export const schedulerLabel = (name: string): string =>
-  name === 'wlb' ? 'Throughput' : name === 'minrtt' ? 'Low latency' : name;
+  name === 'wlb' ? 'Throughput' : name === 'minrtt' ? 'Low latency' : name === 'failover' ? 'Backup' : name;
 
 /** null = nothing to warn about (the server applied the request, or hasn't reported yet). Redundant requests minrtt, so it needs `redundant` to be named. */
 export function schedulerBanner(st: SchedulerStatus | null, redundant: boolean): Banner | null {
