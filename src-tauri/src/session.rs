@@ -1214,9 +1214,16 @@ mod tests {
         let core = std::sync::Arc::new(Mutex::new(Core::new(AppSettings::default(), vec![])));
         let (tx, rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel::<Vec<Out>>();
+        let (first_tx, first_rx) = mpsc::channel();
         let worker = {
             let (tx, path, core) = (tx.clone(), path.clone(), core.clone());
-            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |_, outs| out_tx.send(outs).unwrap()))
+            let judged = Cell::new(false);
+            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |c, outs| {
+                let mut j = judged.get();
+                if let Some(idle) = service::first_status(&mut j, c.idle_after_attach()) { first_tx.send(idle).unwrap(); }
+                judged.set(j);
+                out_tx.send(outs).unwrap()
+            }))
         };
         let mut outs = vec![];
         // waits on emits, at most `limit`, until `done` holds
@@ -1230,7 +1237,7 @@ mod tests {
         };
         wait(Duration::from_secs(2), &|outs, c| {
             outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
-                && c.conn == ConnState::Off && c.linked()
+                && c.conn == ConnState::Off && c.linked() && c.idle_after_attach().is_some()
         });
         let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         peer.shutdown(std::net::Shutdown::Both).unwrap();
@@ -1239,6 +1246,8 @@ mod tests {
         tx.send(Msg::Quit(qtx)).unwrap();
         qrx.recv_timeout(Duration::from_secs(1)).expect("quit not answered");
         worker.join().unwrap();
+        // the fake's first status is "closed": one judgement, idle
+        assert_eq!(first_rx.try_iter().collect::<Vec<_>>(), [true]);
         fake.join().unwrap();
         let _ = std::fs::remove_file(&path);
     }
