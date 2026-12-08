@@ -52,15 +52,18 @@ unit-tested on CI.
 
 Unlike the deb, these bundles carry the mqvpn engine themselves (the version
 pinned in `scripts/engine-pin`). The `bundle` job of `.github/workflows/build.yml`
-uploads them: a `.dmg` for macOS on Apple silicon, NSIS installers (`.exe`) for
-Windows x64 and arm64, and the Linux deb. The builds are not code-signed.
+runs on tags `v*`, on a manual run, or on a push whose head commit message
+contains `[bundle]`, and uploads them: a `.dmg` for macOS on Apple silicon, NSIS
+installers (`.exe`) for Windows x64 and arm64, and the Linux deb. The macOS app
+is ad-hoc signed (no Developer ID, not notarized); the Windows installers are
+not code-signed.
 
 ### macOS
 
 Apple silicon only, macOS 15 or later.
 
 1. Open the `.dmg` and drag the app to `/Applications`.
-2. Unsigned build: the first open is blocked. Go to System Settings →
+2. Not notarized: the first open is blocked. Go to System Settings →
    Privacy & Security and click Open Anyway.
 3. At the first start the app shows "mqvpn needs to install its background
    service." and asks for an administrator password. This installs the engine
@@ -72,8 +75,10 @@ group `admin`. A standard account sees "Only administrator accounts can use
 mqvpn on this Mac."
 
 Upgrade: when the new app carries a newer engine than the one installed, it
-asks for the password again to replace the service, and only while no
-connection is up.
+asks for the password again to replace the service. It checks once, when the
+app starts and attaches to the service: if a connection is up at that moment,
+nothing is asked until the next app start, and a refused prompt is not
+repeated in that run.
 
 Engine log: `/var/log/mqvpn-client.log`, early errors in
 `/var/log/mqvpn-client.stderr`; reading them needs administrator rights.
