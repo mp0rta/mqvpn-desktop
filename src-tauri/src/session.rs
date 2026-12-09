@@ -7,15 +7,13 @@ use crate::{link, netif, settings};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
-
-const SYS_NET: &str = "/sys/class/net";
 
 pub struct Backend {
     core: Mutex<Core>,
@@ -26,17 +24,19 @@ pub struct Backend {
     tray_rx: Mutex<Option<Receiver<()>>>,
     /// A tray Connect awaits its outcome: the tray cannot show a failure, so one raises the window.
     pub tray_connect: AtomicBool,
+    lifecycle: service::Lifecycle,
 }
 
 impl Backend {
     pub fn start() -> Self {
         let settings_file = settings::settings_path();
-        let core = Core::new(settings::load(&settings_file), netif::list_interfaces(Path::new(SYS_NET)));
+        let core = Core::new(settings::load(&settings_file), netif::list_interfaces());
         let (tx, rx) = mpsc::channel();
         let (tray_tx, tray_rx) = mpsc::sync_channel(1);
         Self {
             core: Mutex::new(core), settings_file, tx, rx: Mutex::new(Some(rx)),
             tray_tx, tray_rx: Mutex::new(Some(tray_rx)), tray_connect: AtomicBool::new(false),
+            lifecycle: service::Lifecycle::default(),
         }
     }
 
@@ -47,14 +47,17 @@ impl Backend {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let b = app.state::<Backend>();
+            if let Ok(d) = app.path().resource_dir() { let _ = b.lifecycle.resource_dir.set(d); }
             // once per run: a refused prompt must not come back at every attach attempt
             let asked = AtomicBool::new(false);
             let open = || service::open().inspect_err(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied && !asked.swap(true, Ordering::Relaxed) {
                     thread::spawn(service::join_group);
                 }
+                b.lifecycle.on_open_error(e.kind());
             });
-            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs));
+            run(rx, tx, &b.core, open, |outs| emit_all(&app, outs), |idle, v| b.lifecycle.on_first_status(idle, v),
+                || b.lifecycle.connect_refusal());
         });
     }
 
@@ -71,8 +74,8 @@ impl Backend {
 
 /// Must be called while holding the core lock: that is what makes delivery order = emission order (§1.2).
 pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
-    // full means a wake is already pending; the tray reads Core afresh anyway
     let b = app.state::<Backend>();
+    // full means a wake is already pending; the tray reads Core afresh anyway
     if !outs.is_empty() { let _ = b.tray_tx.try_send(()); }
     if let Some(failed) = connect_outcome(&outs) {
         if b.tray_connect.swap(false, Ordering::Relaxed) && failed { crate::tray::show_window(app); }
@@ -108,7 +111,10 @@ pub(crate) fn now_ms() -> i64 {
 
 /// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§5).
 /// The core lock is held only for a `Core` call and its emit, never across I/O or the scan.
-fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(Vec<Out>)) {
+/// `first_status(idle, running_version)`: `Step::first_idle` with the hello's `endpoint_version`.
+/// `refusal`: Some drops a `Connect` and emits that error instead.
+fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -> io::Result<Transport>, emit: impl Fn(Vec<Out>),
+       first_status: impl Fn(bool, &str), refusal: impl Fn() -> Option<ApiError>) {
     let t0 = Instant::now();
     let mono = || t0.elapsed().as_millis() as u64;
     let lock = || core.lock().unwrap_or_else(PoisonError::into_inner);
@@ -118,7 +124,7 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
     let mut next_scan = 0;
     loop {
         if mono() >= next_scan {
-            let ifs = netif::list_interfaces(Path::new(SYS_NET));
+            let ifs = netif::list_interfaces();
             let mut c = lock();
             emit(c.on_interfaces(ifs));
             next_scan = mono() + w.idle_ms(&c);
@@ -134,8 +140,14 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>, core: &Mutex<Core>, open: impl Fn() -
         while let Some(e) = ev.take() {
             let s = {
                 let mut c = lock();
-                let mut s = w.step(&mut c, e, mono(), now_ms());
+                // here, not in `connect`: this thread opens the prompts, so one an earlier status opened is seen
+                let refused = if let Ev::Msg(Msg::Connect(_)) = &e { refusal() } else { None };
+                let mut s = match refused {
+                    Some(err) => Step { outs: vec![Out::BackendError(err)], ..Step::default() },
+                    None => w.step(&mut c, e, mono(), now_ms()),
+                };
                 emit(std::mem::take(&mut s.outs));
+                if let Some(idle) = s.first_idle { first_status(idle, c.mqvpn_version.as_deref().unwrap_or("")); }
                 s
             };
             if let Some(r) = fresh.take() {
@@ -208,7 +220,7 @@ pub fn get_snapshot(b: State<'_, Backend>) -> Snapshot {
 pub fn connect(app: AppHandle, b: State<'_, Backend>) -> Result<(), ApiError> {
     // fresh scan, outside the lock: the list can be 5 s old while hidden, and an unplugged adapter
     // in the config makes mqvpn refuse the session
-    let ifs = netif::list_interfaces(Path::new(SYS_NET));
+    let ifs = netif::list_interfaces();
     let cfg = {
         let mut core = b.core();
         let outs = core.on_interfaces(ifs);
@@ -256,10 +268,8 @@ pub fn parse_link(text: String) -> Result<link::ParsedLink, link::LinkError> {
     Ok(link::ParsedLink { server_addr: link::server_addr(&l), auth_key: l.auth_key, server_pin: l.pin })
 }
 
-// ---- The worker: the whole management link as a pure step function (spec D2, D3, D6). ----
-
-/// Above the longest name resolution a session start can block the service for (glibc: 5 s x 2
-/// tries x 3 servers); a request older than this means the service hangs.
+/// Above glibc's longest name resolution (5 s x 2 tries x 3 servers), which can block a session start
+/// on Linux; a request older than this means the service hangs.
 const WATCHDOG_MS: u64 = 60_000;
 
 pub enum Msg {
@@ -276,7 +286,14 @@ pub enum Msg {
 pub enum Ev { Msg(Msg), Tick, Opened, OpenFailed(ApiError) }
 
 #[derive(Default)]
-pub struct Step { pub write: Vec<String>, pub outs: Vec<Out>, pub open: bool, pub abort: bool }
+pub struct Step {
+    pub write: Vec<String>,
+    pub outs: Vec<Out>,
+    pub open: bool,
+    pub abort: bool,
+    /// Some for the first readable status of an attach: true when it shows no session (`EngineView::idle`).
+    pub first_idle: Option<bool>,
+}
 
 enum Kind { Hello, EventsList, Subscribe, Status { sample: bool, quit: bool }, Connect, Disconnect, QuitDisconnect, Reorder }
 
@@ -299,6 +316,8 @@ struct PerAttach {
     reorder: bool,
     /// The service answered `stats.reorder` with method not found: it is older than the method.
     no_reorder: bool,
+    /// A readable status arrived (`Step::first_idle`).
+    status_seen: bool,
 }
 
 pub struct Worker {
@@ -448,6 +467,9 @@ impl Worker {
             (Kind::Status { sample, quit }, r) => {
                 let view = r.ok().and_then(|r| engine::view(&r));
                 if let Some(v) = &view {
+                    // known limit: a session started within an attach's first status round trip, and a Quit
+                    // against an older service, may still meet the upgrade prompt
+                    if !std::mem::replace(&mut self.a.status_seen, true) { s.first_idle = Some(v.idle); }
                     s.outs.extend(core.apply(v, now));
                     if sample { s.outs.extend(core.stats_tick(v, now)); }
                 }
@@ -645,7 +667,7 @@ mod tests {
         fn texts(&self) -> Vec<String> { self.core.snapshot().messages.into_iter().map(|m| m.text).collect() }
     }
 
-    fn empty(s: &Step) -> bool { s.write.is_empty() && s.outs.is_empty() && !s.open && !s.abort }
+    fn empty(s: &Step) -> bool { s.write.is_empty() && s.outs.is_empty() && !s.open && !s.abort && s.first_idle.is_none() }
 
     fn sent(s: &Step) -> Vec<(u64, String, Value)> {
         s.write.iter().map(|l| {
@@ -1141,6 +1163,27 @@ mod tests {
     }
 
     #[test]
+    fn first_status_of_each_attach_reports_idle() {
+        let mut r = Rig::new();
+        let subscribed = |r: &mut Rig| {
+            let id = only(&r.hello("A"), "events.list").0;
+            let id = only(&r.reply(id, page(vec![])), "events.subscribe").0;
+            only(&r.reply(id, json!({"stream_id": 1})), "status.get").0
+        };
+        assert!(r.follow().open);
+        let id = subscribed(&mut r);
+        assert_eq!(r.reply(id, status(0, "hibernating")).first_idle, None); // unreadable: not a status
+        let id = only(&r.follow(), "status.get").0;
+        assert_eq!(r.reply(id, status(0, "starting")).first_idle, Some(false)); // a session is starting
+        let id = only(&r.follow(), "status.get").0;
+        assert_eq!(r.reply(id, status(0, "closed")).first_idle, None); // once per attach
+        r.gone("eof");
+        r.mono = r.w.deadline();
+        let id = subscribed(&mut r);
+        assert_eq!(r.reply(id, status(0, "closed")).first_idle, Some(true));
+    }
+
+    #[test]
     fn deadline_is_never_stale() {
         let mut r = Rig::new();
         // attach
@@ -1178,11 +1221,13 @@ mod tests {
         assert!(rx.try_recv().is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     fn worker_thread_attaches_to_a_fake_service() {
         use std::io::{BufRead, BufReader, Write};
+        #[cfg(unix)]
         use std::os::unix::net::UnixListener;
+        #[cfg(windows)]
+        use uds_windows::UnixListener;
         use std::time::{Duration, Instant};
 
         let path = std::env::temp_dir().join(format!("mqvpn-session-test-{}.sock", std::process::id()));
@@ -1194,19 +1239,24 @@ mod tests {
             drop(listener); // the reattach after the close must fail
             peer_tx.send(stream.try_clone().unwrap()).unwrap();
             let mut w = stream.try_clone().unwrap();
+            let mut methods = vec![];
             for line in BufReader::new(stream).lines() {
-                let Ok(line) = line else { return };
+                let Ok(line) = line else { break };
                 let req: Value = serde_json::from_str(&line).unwrap();
-                let result = match req["method"].as_str().unwrap() {
+                let m = req["method"].as_str().unwrap().to_string();
+                let result = match m.as_str() {
                     "system.hello" => json!({"endpoint_version": "0.22.0", "capabilities": ["status", "events", "session"], "instance_id": "A"}),
                     "events.list" => page(vec![]),
                     "events.subscribe" => json!({"stream_id": 1}),
                     "status.get" => status(0, "closed"),
+                    "session.connect" => json!({"session_generation": 1}),
                     m => panic!("unexpected {m}"),
                 };
+                methods.push(m);
                 let reply = json!({"jsonrpc": "2.0", "id": req["id"], "result": result});
-                if w.write_all(format!("{reply}\n").as_bytes()).is_err() { return; }
+                if w.write_all(format!("{reply}\n").as_bytes()).is_err() { break; }
             }
+            methods
         });
 
         // not scoped, and joined only on success: a failed assertion must end the test, not wait on a
@@ -1214,9 +1264,13 @@ mod tests {
         let core = std::sync::Arc::new(Mutex::new(Core::new(AppSettings::default(), vec![])));
         let (tx, rx) = mpsc::channel();
         let (out_tx, out_rx) = mpsc::channel::<Vec<Out>>();
+        let (first_tx, first_rx) = mpsc::channel();
+        let refuse = std::sync::Arc::new(AtomicBool::new(false));
         let worker = {
-            let (tx, path, core) = (tx.clone(), path.clone(), core.clone());
-            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap()))
+            let (tx, path, core, refuse) = (tx.clone(), path.clone(), core.clone(), refuse.clone());
+            thread::spawn(move || run(rx, tx, &core, || service::open_at(&path), |outs| out_tx.send(outs).unwrap(),
+                |idle, v| first_tx.send((idle, v.to_string())).unwrap(),
+                move || refuse.load(Ordering::Relaxed).then(unavailable)))
         };
         let mut outs = vec![];
         // waits on emits, at most `limit`, until `done` holds
@@ -1230,8 +1284,15 @@ mod tests {
         };
         wait(Duration::from_secs(2), &|outs, c| {
             outs.iter().any(|o| matches!(o, Out::BackendInfo(b) if b.ipc.as_deref() == Some("cmp")))
-                && c.conn == ConnState::Off && c.linked()
+                && c.conn == ConnState::Off && c.linked() && c.snapshot().session_seq == 1 // the first status is applied
         });
+        // refused (a prompt is open): the error, and nothing written; the fake counts the connects
+        refuse.store(true, Ordering::Relaxed);
+        tx.send(Msg::Connect(json!({}))).unwrap();
+        wait(Duration::from_secs(2), &|outs, _| outs.contains(&Out::BackendError(unavailable())));
+        refuse.store(false, Ordering::Relaxed);
+        tx.send(Msg::Connect(json!({}))).unwrap();
+        wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Connecting);
         let peer = peer_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         peer.shutdown(std::net::Shutdown::Both).unwrap();
         wait(Duration::from_secs(2), &|_, c| c.conn == ConnState::Error);
@@ -1239,7 +1300,9 @@ mod tests {
         tx.send(Msg::Quit(qtx)).unwrap();
         qrx.recv_timeout(Duration::from_secs(1)).expect("quit not answered");
         worker.join().unwrap();
-        fake.join().unwrap();
+        // the fake's first status is "closed": reported once, idle, with the hello's version
+        assert_eq!(first_rx.try_iter().collect::<Vec<_>>(), [(true, "0.22.0".to_string())]);
+        assert_eq!(fake.join().unwrap().iter().filter(|m| *m == "session.connect").count(), 1, "only the unrefused connect is sent");
         let _ = std::fs::remove_file(&path);
     }
 

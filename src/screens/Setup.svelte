@@ -2,7 +2,7 @@
   import Segmented from '../components/Segmented.svelte';
   import Toggle from '../components/Toggle.svelte';
   import { pathViews, shownRole } from '../derive';
-  import { mergeDiagram, pathIcon } from '../icons';
+  import { mqvpnMark, pathIcon } from '../icons';
   import { app, finishSetup, obBack, obNext, pasteLink, setSettings, setShownRole, toggleKeyShown } from '../store.svelte';
 
   const s = $derived(app.settings);
@@ -22,12 +22,14 @@
   </div>
 
   {#if step === 0}
-    <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 18px">
-      {@html mergeDiagram()}
-      <div
-        style="font-size: 22px; font-weight: 700; color: var(--text); text-align: center; letter-spacing: -0.3px; text-wrap: balance"
-      >
-        Several connections.<br />One steady, secure link.
+    <div style="flex: 1; display: flex; flex-direction: column; gap: 16px">
+      <div style="display: flex; flex-direction: column; gap: 18px; padding-top: 28px">
+        {@html mqvpnMark()}
+        <div
+          style="font-size: 22px; font-weight: 700; color: var(--text); text-align: center; letter-spacing: -0.3px; text-wrap: balance"
+        >
+          All your connections.<br />One stronger connection.
+        </div>
       </div>
       <div style="display: flex; flex-direction: column; gap: 12px">
         {@render bullet('Uses Wi‑Fi, Ethernet and Cellular at the same time for more speed')}

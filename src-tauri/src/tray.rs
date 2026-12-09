@@ -6,7 +6,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{IconMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,8 +55,8 @@ pub fn view(s: &Snapshot, down: usize, stats: Option<&StatsTick>, retry_at_ms: O
             _ => "Contacting server…",
         }),
         Tone::Reconnecting => {
-            // reconnect_interval is fixed at 5 s; like the window's banner the countdown stops at 1s
-            let sec = retry_at_ms.map_or(5, |t| ((t - now_ms + 999) / 1000).max(1));
+            // like the window's banner the countdown stops at 1s
+            let sec = retry_at_ms.map_or(crate::settings::RECONNECT_INTERVAL_SEC, |t| ((t - now_ms + 999) / 1000).max(1));
             format!("Server unreachable — retrying in {sec}s")
         }
         Tone::Off => "Not Connected".into(),
@@ -211,8 +211,15 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(app: &AppHandle) -> tauri::Result<Self> {
-        let icon = TrayIconBuilder::with_id("main").icon(icon(Tone::Off)).tooltip("mqvpn")
-            .on_menu_event(on_menu).build(app)?;
+        let mut b = TrayIconBuilder::with_id("main").icon(icon(Tone::Off)).tooltip("mqvpn").on_menu_event(on_menu);
+        if cfg!(windows) {
+            b = b.show_menu_on_left_click(false).on_tray_icon_event(|t, e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    show_window(t.app_handle());
+                }
+            });
+        }
+        let icon = b.build(app)?;
         Ok(Self { icon, shown: None, menu: None, header: None, rate: None, paths: vec![] })
     }
 

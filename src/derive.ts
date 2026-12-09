@@ -292,7 +292,7 @@ export const BANNER_BG: Record<'warn' | 'ok' | 'error', string> = {
   error: 'var(--red)',
 };
 
-// Stats rate charts (Download / Upload): the total plus one line per carrying path over the
+// Stats rate charts (Download / Upload): the total plus one line per path in use over the
 // 60-sample window. Scale and x/y mapping as the mock's throughput chart.
 export const RATE_CHART_W = 336;
 export const RATE_CHART_H = 84;
@@ -313,7 +313,8 @@ export interface RateChart {
 export function rateChart(s: AppState, dir: RateDir): RateChart {
   const total = s[dir];
   const series = (id: string) => s.perPath.map((x) => x[id]?.[dir] ?? 0); // absent = carried nothing
-  const shown = s.paths.filter((p) => series(p.id).some((v) => v > 0.5));
+  // an idle path in use keeps its line: without it the user reads one connection as the only one enabled
+  const shown = s.paths.filter((p) => (p.avail && p.role !== 'off') || series(p.id).some((v) => v > 0.5));
   const maxV = Math.max(20, ...total, ...shown.flatMap((p) => series(p.id))) * 1.2;
   const px = (i: number) => (i / (CHART_CAP - 1)) * RATE_CHART_W;
   const py = (v: number) => RATE_CHART_H - 4 - (v / maxV) * (RATE_CHART_H - 14);

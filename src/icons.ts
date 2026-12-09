@@ -38,13 +38,13 @@ export const tabSettingsIcon = () =>
 export const statsEmptyIcon = () =>
   '<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M5 19.5v-7M12 19.5v-12M19 19.5v-4"/></svg>';
 
-/** Setup step 1: three colored lines merging into an accent shield with checkmark. */
-export const mergeDiagram = () =>
-  '<svg width="120" height="96" viewBox="0 0 120 96" style="align-self: center">' +
-  '<path d="M8 18 C48 18 44 48 74 48" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/>' +
-  '<path d="M8 48 H74" fill="none" stroke="var(--green)" stroke-width="3" stroke-linecap="round"/>' +
-  '<path d="M8 78 C48 78 44 48 74 48" fill="none" stroke="var(--orange)" stroke-width="3" stroke-linecap="round"/>' +
-  '<path d="M96 28 l16 6 v12 c0 10-7 17-16 20.5 C87 63 80 56 80 46 v-12 z" fill="var(--accent)" opacity="0.14"/>' +
-  '<path d="M96 28 l16 6 v12 c0 10-7 17-16 20.5 C87 63 80 56 80 46 v-12 z" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round"/>' +
-  '<path d="M90 46.5 l4.5 4.5 L103 42" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+/** Setup step 1: the mqvpn mark on its tile, as in the Android and iOS apps (mqvpn-mark-violet.svg, 64x64 source). */
+export const mqvpnMark = () =>
+  '<svg width="96" height="96" viewBox="0 0 64 64" role="img" aria-label="mqvpn" style="align-self: center">' +
+  '<defs><linearGradient id="mqvpn-mark-g" x1="0%" y1="0%" x2="100%" y2="100%">' +
+  '<stop offset="0%" stop-color="#8b5cf6"/><stop offset="100%" stop-color="#5b21b6"/></linearGradient></defs>' +
+  '<rect width="64" height="64" rx="14.08" fill="#e9e1fb"/>' +
+  '<rect x="8" y="14" width="34" height="14" rx="7" fill="#b8a3f6"/>' +
+  '<rect x="22" y="36" width="34" height="14" rx="7" fill="url(#mqvpn-mark-g)"/>' +
+  '<circle cx="32" cy="32" r="4" fill="#fbfaff"/>' +
   '</svg>';

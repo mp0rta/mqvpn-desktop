@@ -1,4 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev13)
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev14)
 
 Status: **draft for review** · Target: M2 (resident service integration)
 Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
@@ -6,6 +6,27 @@ Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.m
 lists).
 
 <details><summary>Revision changelog — remove at merge</summary>
+
+rev13 → rev14 (macOS and Windows, 2026-12-09; spec `docs/superpowers/specs/2026-12-08-macos-windows-port-design.md`):
+- §3: `NetInterface.ifname` is the BSD name on macOS (`en0`) and the
+  adapter's name on Windows (`Wi-Fi`); `up` there is the operational state.
+- §3.1: `interfaces` lists only physical Wi-Fi, Ethernet and cellular
+  interfaces; `RTM_DELLINK` is named as the Linux mechanism.
+- §4: on macOS, while the install or upgrade prompt is open, the worker
+  sends no `session.connect` and emits `backend-error` `service-unavailable`
+  instead.
+- §7: `service-denied` on macOS means the account is not an administrator,
+  with its own message.
+- §8: the macOS settings path (user-readable only, as on Linux); a file
+  that does not parse is kept as `settings.json.bad`.
+- §9: the service per system: Linux unit `mqvpn-desktop.service`, macOS
+  LaunchDaemon `dev.mp0rta.mqvpn.client`, Windows service `mqvpn`.
+- §9.1: the endpoint per system (macOS `/var/run/mqvpn/client.sock`,
+  Windows `%ProgramData%\mqvpn\client.sock`).
+- §9.2: Windows first run adds the account to group `mqvpn` through UAC;
+  macOS installs the service when it is missing and the account is an
+  administrator, and replaces an older one after an idle first status,
+  each prompt once per run and neither while `MQVPN_CLIENT_ENDPOINT` is set.
 
 rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`):
 - §3: `AppSettings` gains `redundantPorts`, `reorderEnabled`,
@@ -34,7 +55,7 @@ rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12
 - §5 / §9.6: `reorder-stats` carries the service's `stats.reorder` counters
   once a second while `conn` is `on` and `reorderEnabled`; a service without
   the method is not asked again on that attach. `residenceBuckets` needs
-  mqvpn's `residence_buckets` member (mqvpn#587, in releases after 0.22.0), else `null`.
+  mqvpn's `residence_buckets` member (mqvpn#587, in mqvpn 0.22.0), else `null`.
 - §10: rows for the Statistics "Reorder recovery" and "Buffer wait" charts
   and the four reorder rows.
 - §3 / §4 / §8: connection links. `AppSettings.serverPin` (the server-key pin,
@@ -247,7 +268,9 @@ backend (`src-tauri/`) of mqvpn-desktop. The frontend never talks to the mqvpn
 service directly; everything crosses this boundary.
 
 Grounding: written against mqvpn's client management protocol (CMP 1.0,
-mqvpn `docs/client-mgmt-api.md`) served by `mqvpn-desktop.service`, from an
+mqvpn `docs/client-mgmt-api.md`) served by the resident service (Linux unit
+`mqvpn-desktop.service`, macOS LaunchDaemon `dev.mp0rta.mqvpn.client`,
+Windows service `mqvpn`), from an
 mqvpn build whose `system.hello` result carries `instance_id` (`main` after
 mqvpn #584 and #585; planned for v0.22.0). The rev13 settings (Backup split,
 reorder, TCP boost, PMTUD, redundant ports) need mqvpn `main` at commit
@@ -321,11 +344,11 @@ export type PathStatus = 'pending' | 'active' | 'degraded' | 'standby' | 'closed
 export type IfKind = 'wifi' | 'cellular' | 'ethernet' | 'other';
 
 export interface NetInterface {
-  ifname: string;        // "wlan0" — join key across this API (§3.1)
+  ifname: string;        // "wlan0" (Linux), "en0" (macOS), the adapter's name such as "Wi-Fi" (Windows) — join key across this API (§3.1)
   kind: IfKind;
   displayName: string;   // "Wi-Fi" / "Ethernet" — backend-derived
-  networkName: string | null; // SSID, carrier, or null ("No cable" is UI copy)
-  up: boolean;           // operstate UP with a usable source address
+  networkName: string | null; // SSID, carrier, on macOS the port's name when it differs from displayName ("Pixel 9a"), or null ("No cable" is UI copy)
+  up: boolean;           // Linux: operstate UP with a usable source address; macOS, Windows: operational state up
 }
 
 export interface PathSnapshot {
@@ -427,10 +450,10 @@ generates, so GUI-managed sessions never see the empty path name that
 reports without an interface name (possible in a session another program
 started) is not shown.
 
-`interfaces` is the OS list, plus one entry per interface that has vanished
+`interfaces` is the OS list of physical Wi-Fi, Ethernet and cellular interfaces, plus one entry per interface that has vanished
 from it (a USB adapter pulled) while mqvpn still reports a path on it, shown
 with `up: false` and its last-known kind and names. mqvpn closes such a path
-(`RTM_DELLINK` → platform drop → `closed`); keeping the row lets the degraded
+(on Linux `RTM_DELLINK` → platform drop → `closed`); keeping the row lets the degraded
 rule, the failover banner and the tray see the loss. It disappears when the
 interface returns, mqvpn drops the path, or the session ends.
 
@@ -439,7 +462,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_snapshot` | — | `Snapshot` | Called on mount / reload after subscribing (§1.2). Never fails; degraded fields are `null`. |
-| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
+| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. macOS: while the administrator prompt of §9.2 is open, the worker sends no `session.connect` and emits `backend-error` `service-unavailable` instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
 | `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
@@ -566,7 +589,7 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 |---|---|---|
 | `invalid-settings` | (pre-flight); `session.connect` error `1002` | "Server address and access key are required." |
 | `service-unavailable` | socket not found or refused; a hello without `instance_id` or the `session` capability; an error reply to `system.hello`, `events.list` or `events.subscribe` | "The mqvpn service isn't running." |
-| `service-denied` | socket permission denied (the user is not in group `mqvpn`) | "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in." |
+| `service-denied` | socket permission denied (the user is not in group `mqvpn`; macOS: the account is not an administrator) | "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in."; macOS: "Only administrator accounts can use mqvpn on this Mac." |
 | `unreachable` | session `last_error.code` `1004`, `1005`, `1012` | "Can't reach the server. Check the address and your connection." |
 | `tls-failed` | session `last_error.code` `1006` | "The server's identity couldn't be verified." |
 | `auth-failed` | session `last_error.code` `1007` | "The access key was rejected. Check it with your server admin." |
@@ -589,9 +612,12 @@ The error banner shows `message`, with `detail` as its tooltip.
 One persisted store, backend-owned:
 
 - Linux: `$XDG_CONFIG_HOME/mqvpn-desktop/settings.json` (user-readable only)
+- macOS: `~/Library/Application Support/mqvpn-desktop/settings.json` (user-readable only)
 - Windows: `%APPDATA%\mqvpn-desktop\settings.json`
 
-It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). GUI-only state
+It holds `AppSettings` (including `authKey`, `pathRoles`, `pathBackup` and `serverPin`). A file
+that does not parse is renamed to `settings.json.bad` (replacing an older
+one) and the defaults load, so the next save does not overwrite it. GUI-only state
 (theme, setupDone) stays in the frontend's `localStorage`: no §4 command
 carries it. The mqvpn client config is a **JSON object generated at
 `connect` time** from `AppSettings` and sent as the `config` member of
@@ -625,7 +651,9 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 (secure-by-default), with the setup assistant toggle as designed.
 
 All fields apply at next connect. `role: 'off'` paths are excluded from the
-generated `paths` array.
+generated `paths` array. Within `paths` and within `backup_paths`, interfaces
+that are up come first: the engine starts on the first name and waits 5 s on a
+dead one before it moves on.
 
 **[GAP-1] `ipv6`** is an upstream config addition; syntax and semantics are
 single-homed in the companion document (§7.3). **[GAP-2] path roles** is
@@ -635,8 +663,9 @@ single-homed in the companion document (§7.3). **[GAP-2] path roles** is
 
 ## 9. Backend ⇄ mqvpn service (M2 architecture)
 
-The client runs as the resident system service `mqvpn-desktop.service`; the
-backend is unprivileged and talks to it over the client management socket
+The client runs as a resident system service (Linux unit
+`mqvpn-desktop.service`, macOS LaunchDaemon `dev.mp0rta.mqvpn.client`,
+Windows service `mqvpn`); the backend is unprivileged and talks to it over the client management socket
 (CMP, mqvpn `docs/client-mgmt-api.md`). **`status.get` is the only source of
 connection, path, scheduler and redundant state and of the stats
 counters**: state and counters come from one reply, so they cannot describe
@@ -648,7 +677,10 @@ trip can go unseen (the §6 sub-steps are presentation already).
 ### 9.1 Endpoint and the session worker
 
 Endpoint: `MQVPN_CLIENT_ENDPOINT` when set and non-empty (only that path),
-else `/run/mqvpn/client.sock`, then `/var/run/mqvpn/client.sock`. An open
+else per system: Linux `/run/mqvpn/client.sock`, then
+`/var/run/mqvpn/client.sock`; macOS `/var/run/mqvpn/client.sock`; Windows
+`%ProgramData%\mqvpn\client.sock` (`C:\ProgramData` when `ProgramData` is
+unset or empty), an AF_UNIX socket as on the others. An open
 that fails with permission denied is `service-denied`; any other failure is
 `service-unavailable` (§7).
 
@@ -661,7 +693,7 @@ periodic interface scan. It handles one channel of messages:
 |---|---|---|
 | `Line(n, text)` | reader thread of attach `n` | a reply or a notification (dropped unless `n` is the current attach) |
 | `Gone(n, error)` | reader thread of attach `n`, or a failed write | EOF or error: `ipc-lost` with the error text as `detail` (dropped unless `n` is current) |
-| `Connect(config)` | `connect` (already validated) | `session.connect` (§9.5) |
+| `Connect(config)` | `connect` (already validated) | `session.connect` (§9.5); macOS: dropped with `backend-error` while a §9.2 prompt is open |
 | `Disconnect` | `disconnect` | `session.disconnect` (§9.5) |
 | `Visible(bool)` | window shown / hidden, tray menu | sets the cadence below; `true` also polls now, or attaches now if detached |
 | `Quit(reply)` | app exit | §9.5 |
@@ -701,6 +733,21 @@ signals and never waits on the UI.
    to the group through polkit (`pkexec usermod -aG mqvpn <user>`), unless
    the account already is a member — then only the login session is stale.
    Either way `service-denied` stays up until the user signs in again.
+   Windows, first run: the same, once per app run, but the backend adds the
+   account (by SID) to the local group `mqvpn` through a UAC prompt, unless
+   it already is a member. Administrator accounts need this too: the app is
+   not elevated.
+   macOS: the first time in an app run that opening the endpoint fails for a
+   reason other than permission and no LaunchDaemon plist exists, the
+   backend runs the bundled install script through the system's
+   administrator prompt, if the account is in group `admin` (a standard
+   account could not use the service). After an attach whose first status
+   shows no session, a service older than the bundled engine is replaced the
+   same way. Refusing either prompt leaves things as they are until the app
+   restarts. Neither happens while `MQVPN_CLIENT_ENDPOINT` is set: the script
+   replaces the system LaunchDaemon, not the service the app talks to then.
+   While a prompt is open, `connect` is refused (§4): the password, typed
+   later, replaces the service and would drop a session started meanwhile.
 1. Open the endpoint (§9.1) and send `system.hello`. The result must carry
    `instance_id` and the capability `session`, else `service-unavailable`.
    On success the core is linked: `backend-info` with `ipc: 'cmp'` and the
@@ -873,7 +920,7 @@ the requests until the next attach; any other error, such as 1000
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |
 | "Protected · MM:SS" | `connectedAtMs` (frontend clock) |
 | ↓/↑ Mbps cards | `stats-tick.dlMbps/ulMbps` |
-| "Using N of M connections" + bars | `stats-tick.perPath` — carrying = `dlMbps + ulMbps > 1`; share = path rate / total |
+| "Using N of M connections" + bars | N = paths in use whose `status` is `active`, M = paths in use on a connected interface; bars from `stats-tick.perPath`, share = path rate / total |
 | Paths cards: status dot/label | §11 mapping over `path-update` |
 | Paths role segmented (Use / Backup / Off under the Backup split, else Use / Off; Setup: Use / Off under every split) | §11 over `path-update` (`role`, `backup`) and `settings` (split); `set_path_role` → confirmed by `path-update` |
 | Paths intro line | `settings` split: Backup → "Use carries your traffic. Backup stays idle until no Use connection works. Off leaves it out."; else the Use / Off line |

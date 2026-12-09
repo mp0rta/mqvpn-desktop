@@ -2,25 +2,36 @@ use crate::model::*;
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use.
 pub const TUN_NAME: &str = "mqvpn-desktop";
+/// The engine's limit on path names (`MQVPN_MAX_PATHS`).
+const MAX_PATHS: usize = 8;
+/// Fixed: no setting changes it.
+pub const RECONNECT_INTERVAL_SEC: i64 = 5;
 
 pub fn settings_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    base.join("mqvpn-desktop").join("settings.json")
+    dirs::config_dir().unwrap_or_default().join("mqvpn-desktop").join("settings.json")
 }
 
 pub fn load(path: &Path) -> AppSettings {
-    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let Ok(bytes) = fs::read(path) else { return AppSettings::default() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        // kept as `.bad`: the next save would otherwise overwrite the server address and key
+        let _ = fs::rename(path, path.with_extension("json.bad"));
+        AppSettings::default()
+    })
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    f.write_all(bytes)
+    let mut o = OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    o.mode(0o600);
+    o.open(path)?.write_all(bytes)
 }
 
 pub fn save(path: &Path, s: &AppSettings) -> Result<(), ApiError> {
@@ -31,6 +42,7 @@ pub fn save(path: &Path, s: &AppSettings) -> Result<(), ApiError> {
     let bytes = serde_json::to_vec_pretty(s).map_err(|e| ApiError::new(ErrorCode::ConfigIo, Some(e.to_string())))?;
     write_private(&tmp, &bytes).map_err(io)?;
     // the tmp file may pre-exist with looser perms; mode() only applies on create
+    #[cfg(unix)]
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(io)?;
     fs::rename(&tmp, path).map_err(io)
 }
@@ -112,18 +124,21 @@ pub fn with_role(s: &AppSettings, ifname: &str, role: PathRole, backup: Option<b
 }
 
 pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
-    let on = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off);
+    // connected ones first: the engine starts the handshake on the first name and waits 5 s on a dead one
+    let mut on: Vec<_> = ifs.iter().filter(|i| role_of(s, i) != PathRole::Off).collect();
+    on.sort_by_key(|i| !i.up);
+    let on = on.into_iter();
     let (mut paths, mut backups): (Vec<&str>, Vec<&str>) = if backup_mode(s) {
         let (b, p): (Vec<_>, Vec<_>) = on.partition(|i| is_backup(s, i));
         (p.iter().map(|i| i.ifname.as_str()).collect(), b.iter().map(|i| i.ifname.as_str()).collect())
     } else {
         (on.map(|i| i.ifname.as_str()).collect(), vec![])
     };
-    // the engine reads `paths` then `backup_paths` and stops at 8 names (MQVPN_MAX_PATHS), under every split;
+    // the engine reads `paths` then `backup_paths` and stops at MAX_PATHS names, under every split;
     // with backups, keep one primary and the backups
-    let keep = if paths.is_empty() { 0 } else { paths.len().min(1.max(8 - backups.len().min(8))) };
+    let keep = if paths.is_empty() { 0 } else { paths.len().min(1.max(MAX_PATHS - backups.len().min(MAX_PATHS))) };
     paths.truncate(keep);
-    backups.truncate(8 - keep);
+    backups.truncate(MAX_PATHS - keep);
     let mut v = json!({
         "mode": "client",
         "server_addr": s.server_addr,
@@ -131,7 +146,7 @@ pub fn mqvpn_config(s: &AppSettings, ifs: &[NetInterface]) -> Value {
         "insecure": s.insecure,
         "kill_switch": s.kill_switch,
         "reconnect": s.auto_reconnect,
-        "reconnect_interval": 5,
+        "reconnect_interval": RECONNECT_INTERVAL_SEC,
         "scheduler": s.scheduler,
         "redundant": s.redundant,
         // as mqvpn's Android app: bbr2 slows a path after random losses, which can leave it too slow for its full copy
@@ -174,8 +189,14 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         d
     }
+    #[cfg(unix)]
     fn mode(p: &Path) -> u32 { fs::metadata(p).unwrap().permissions().mode() & 0o777 }
 
+    #[test] fn settings_file_is_under_the_config_dir() {
+        let p = settings_path();
+        assert!(p.ends_with("mqvpn-desktop/settings.json"));
+        assert_eq!(p.parent().unwrap().parent(), dirs::config_dir().as_deref());
+    }
     #[test] fn config_maps_every_field() {
         let mut s = AppSettings{ server_addr:"198.51.100.7:443".into(), auth_key:Some("k".into()), dns_on:true, ..Default::default() };
         s.scheduler = Scheduler::Minrtt;
@@ -218,12 +239,19 @@ mod tests {
         }
     }
     #[test] fn corrupt_file_loads_defaults() {
-        let d = tmp("corrupt"); let p = d.join("settings.json");
+        let d = tmp("corrupt"); let p = d.join("settings.json"); let bad = d.join("settings.json.bad");
         assert_eq!(load(&p), AppSettings::default()); // missing
+        assert!(!bad.exists());
         fs::write(&p, "{not json").unwrap();
         assert_eq!(load(&p), AppSettings::default());
+        assert!(!p.exists());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{not json");
+        fs::write(&p, r#"{"serverAddr":5}"#).unwrap(); // a known key of the wrong type
+        assert_eq!(load(&p), AppSettings::default());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), r#"{"serverAddr":5}"#, "replaces the older copy");
         fs::write(&p, r#"{"dns":"9.9.9.9","bogus":1}"#).unwrap();
         assert_eq!(load(&p), AppSettings{ dns:"9.9.9.9".into(), ..Default::default() });
+        assert!(p.exists());
         fs::remove_dir_all(d).unwrap();
     }
     #[test] fn save_is_0600_and_roundtrips() {
@@ -231,6 +259,7 @@ mod tests {
         let s = AppSettings{ server_addr:"a:1".into(), auth_key:Some("sekret".into()), ..Default::default() };
         save(&p, &s).unwrap();
         assert_eq!(load(&p), s);
+        #[cfg(unix)]
         assert_eq!(mode(&p), 0o600);
         fs::remove_dir_all(d).unwrap();
     }
@@ -284,6 +313,11 @@ mod tests {
         assert!(scan_reorder_ports("").is_empty());
         assert_eq!(scan_reorder_ports("4500\u{feff},443"), vec![443]);
     }
+    #[test] fn connected_interfaces_lead_the_paths() {
+        let c = mqvpn_config(&AppSettings::default(), &[eth("en0", false), eth("en1", true), eth("en2", false), eth("en3", true)]);
+        assert_eq!(c["paths"], json!(["en1", "en3", "en0", "en2"]));
+    }
+
     #[test] fn config_backup() {
         let s = AppSettings { scheduler: Scheduler::Failover, ..Default::default() };
         let v = mqvpn_config(&s, &[eth("eth0", true), cell("wwan0")]);

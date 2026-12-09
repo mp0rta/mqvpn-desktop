@@ -60,9 +60,11 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, ev| {
-            if let tauri::RunEvent::Exit = ev {
-                app.state::<session::Backend>().shutdown();
-            }
+        .run(|app, ev| match ev {
+            tauri::RunEvent::Exit => app.state::<session::Backend>().shutdown(),
+            // Dock click after the window was closed to the menu bar
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_window(app),
+            _ => {}
         });
 }
