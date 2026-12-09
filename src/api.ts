@@ -140,6 +140,13 @@ export interface SchedulerStatus {
   server: string | null; // the server's scheduler name; null = it did not report one
 }
 
+export type Negotiation = 'on' | 'refused' | 'off';
+
+export interface Negotiated {
+  reorder: Negotiation | null; // null = the service does not say (an engine before 0.23.0)
+  hybrid: Negotiation | null;
+}
+
 export interface Snapshot {
   conn: ConnState;
   phase: ConnPhase | null;
@@ -151,6 +158,7 @@ export interface Snapshot {
   backend: { mqvpnVersion: string | null; ipc: 'cmp' | null };
   messages: EngineMessage[];
   serverScheduler: SchedulerStatus | null;
+  negotiated: Negotiated | null;
   redundantPaused: boolean;
   error: ApiError | null;
 }

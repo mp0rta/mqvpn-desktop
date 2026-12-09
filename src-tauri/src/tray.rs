@@ -318,7 +318,7 @@ mod tests {
         Snapshot {
             conn, phase: None, connected_at_ms: Some(0), interfaces: ifs, paths,
             settings: AppSettings::default(), backend: BackendInfo { mqvpn_version: None, ipc: None },
-            messages: vec![], server_scheduler: None, session_seq: 0, redundant_paused: false, error: None,
+            messages: vec![], server_scheduler: None, negotiated: None, session_seq: 0, redundant_paused: false, error: None,
         }
     }
     fn stats(dl: f64, ul: f64, per: &[(&str, f64, f64)]) -> StatsTick {

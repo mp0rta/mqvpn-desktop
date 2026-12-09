@@ -91,6 +91,7 @@ pub fn emit_all(app: &AppHandle, outs: Vec<Out>) {
             Out::Stats(p) => app.emit(name, p),
             Out::EngineMessage(p) => app.emit(name, p),
             Out::ServerScheduler(p) => app.emit(name, p),
+            Out::Negotiated(p) => app.emit(name, p),
             Out::Redundant(p) => app.emit(name, p),
             Out::BackendInfo(p) => app.emit(name, p),
             Out::Reorder(p) => app.emit(name, p),

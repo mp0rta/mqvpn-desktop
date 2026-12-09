@@ -422,6 +422,14 @@ export interface SchedulerStatus {
                                  // null = the server did not report one
 }
 
+// Whether the reorder buffer and TCP boost are in effect on this connection,
+// from `negotiated` of `status.get` (engine 0.23.0+). No screen shows it yet.
+export type Negotiation = 'on' | 'refused' | 'off';
+export interface Negotiated {
+  reorder: Negotiation | null;   // null = unknown: an older engine does not report it
+  hybrid: Negotiation | null;    // 'on' = not refused so far; 'refused' from the first TCP connection the server rejects
+}
+
 export interface Snapshot {
   conn: ConnState;
   phase: ConnPhase | null;       // null unless conn is 'connecting' (also null right after a connect is accepted)
@@ -436,6 +444,7 @@ export interface Snapshot {
   };
   messages: EngineMessage[];                // oldest first, at most 200; emptied when sessionSeq changes
   serverScheduler: SchedulerStatus | null;  // null until the server's report arrives; null again once the session ends
+  negotiated: Negotiated | null;            // same lifetime as serverScheduler
   redundantPaused: boolean;      // redundant mode paused (only ever true while conn is 'on')
   error: ApiError | null;        // the link error while conn is 'error'; null otherwise
 }
@@ -494,6 +503,7 @@ Rules:
 | `backend-error` | `ApiError` | Any failure not tied to a `conn-state` transition: settings write failed, the service refused a `connect`, `connect` while the backend is not attached, a session failure that leaves `conn` at `off` (§9.4). |
 | `engine-message` | `EngineMessage` | One per event-log record that carries a message (§9.4), in order. An append, not full state: the frontend appends it to its list (cap 200, drop oldest). |
 | `server-scheduler` | `SchedulerStatus` | While the session is `tunnel_ready` or `connected`, whenever the service's scheduler report differs from the last one emitted — normally once per tunnel-up, and for a session the GUI adopted (§9.3). Full state; the latest wins. |
+| `negotiated` | `Negotiated` | While the session is `tunnel_ready` or `connected`, whenever the service's report differs from the last one emitted. Full state; the latest wins. |
 | `redundant` | `{ paused: boolean }` | When `Snapshot.redundantPaused` changes. `paused` is `true` only while `conn` is `'on'` and the service reports redundant mode paused; it turns `false` when the session leaves `connected` or the link is lost. |
 | `backend-info` | `{ mqvpnVersion, ipc }` (= `Snapshot.backend`) | On every attach to the service (`ipc: 'cmp'`, `mqvpnVersion` from its hello) and every loss of the link (`ipc: null`; `mqvpnVersion` keeps the last value). |
 
@@ -520,12 +530,14 @@ Invariants:
   the start, even while it is still resolving the server name.
 - `serverScheduler` is cleared (no dedicated event) on a `sessionSeq` change
   and on any `conn-state` of `off`/`error`; it stays `null` until the next
-  `server-scheduler`.
+  `server-scheduler`. `negotiated` follows the same rule with its event
+  `negotiated`.
 - Every `Snapshot` field that can change has an event that carries its new
   value: `conn`, `phase`, `connectedAtMs`, `sessionSeq` and `error` →
   `conn-state`; `interfaces`, `paths` → `path-update`; `messages` →
   `engine-message` (+ the `sessionSeq` rule); `serverScheduler` →
-  `server-scheduler` (+ the rule above); `redundantPaused` → `redundant`;
+  `server-scheduler` (+ the rule above); `negotiated` → `negotiated` (same
+  rule); `redundantPaused` → `redundant`;
   `backend` → `backend-info`; `settings` change only through the
   frontend's own `save_settings` / `set_path_role`. A window that took its
   snapshot before the backend attached, or that stays open across a service
