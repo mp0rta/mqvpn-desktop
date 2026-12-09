@@ -347,7 +347,7 @@ export interface NetInterface {
   ifname: string;        // "wlan0" (Linux), "en0" (macOS), the adapter's name such as "Wi-Fi" (Windows) — join key across this API (§3.1)
   kind: IfKind;
   displayName: string;   // "Wi-Fi" / "Ethernet" — backend-derived
-  networkName: string | null; // SSID, carrier, or null ("No cable" is UI copy)
+  networkName: string | null; // SSID, carrier, on macOS the port's name when it differs from displayName ("Pixel 9a"), or null ("No cable" is UI copy)
   up: boolean;           // Linux: operstate UP with a usable source address; macOS, Windows: operational state up
 }
 

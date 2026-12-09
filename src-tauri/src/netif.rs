@@ -64,7 +64,9 @@ fn from_os(i: &OsIf, by_friendly_name: bool) -> Option<NetInterface> {
     let name = label(&kind)?;
     let ifname = if by_friendly_name { i.friendly_name.clone()? } else { i.name.clone() };
     if ifname.is_empty() { return None; }
-    Some(NetInterface { ifname, kind, display_name: name.into(), network_name: None, up: i.up })
+    // macOS: the port's own name ("Pixel 9a") tells two Ethernet rows apart; Windows already shows it as ifname.
+    let network_name = if by_friendly_name { None } else { i.friendly_name.clone().filter(|f| !f.is_empty() && f != name) };
+    Some(NetInterface { ifname, kind, display_name: name.into(), network_name, up: i.up })
 }
 
 /// Physical NICs only: virtual devices (tun, tailscale, lo) have no `device` entry.
@@ -133,10 +135,11 @@ mod tests {
         assert_eq!((i.ifname.as_str(), i.display_name.as_str(), i.up, i.network_name), ("en0", "Wi-Fi", true, None));
         let e = from_os(&os("en7", Some("USB 10/100/1000 LAN"), Some(IfKind::Ethernet), true, false), false).unwrap();
         assert_eq!((e.ifname.as_str(), e.display_name.as_str(), e.up), ("en7", "Ethernet", false));
+        assert_eq!(e.network_name.as_deref(), Some("USB 10/100/1000 LAN"));
     }
     #[test] fn from_os_windows_uses_the_friendly_name() {
         let i = from_os(&os("{GUID}", Some("イーサネット 3"), Some(IfKind::Ethernet), true, true), true).unwrap();
-        assert_eq!(i.ifname, "イーサネット 3");
+        assert_eq!((i.ifname.as_str(), i.network_name), ("イーサネット 3", None));
         assert!(from_os(&os("{GUID}", None, Some(IfKind::Ethernet), true, true), true).is_none());
         assert!(from_os(&os("{GUID}", Some(""), Some(IfKind::Ethernet), true, true), true).is_none());
     }
