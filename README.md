@@ -153,7 +153,7 @@ administrator can delete, and the group `mqvpn`.
 ### Build the bundles
 
 On the target system (Windows needs a POSIX shell such as Git Bash, plus
-`curl` and `unzip`):
+`curl`):
 
 ```sh
 sh scripts/fetch-engine.sh darwin_arm64    # or windows_amd64, windows_arm64

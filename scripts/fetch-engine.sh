@@ -21,8 +21,8 @@ got=${got%% *}
 [ "$got" = "$want" ] || { echo "sha256 mismatch for $1: got $got, pinned $want" >&2; exit 1; }
 
 mkdir "$tmp/x" "$tmp/engine"
-# GNU tar (Git Bash on Windows) cannot read zip
-if [ "$ext" = zip ]; then unzip -q "$archive" -d "$tmp/x"; else tar -xzf "$archive" -C "$tmp/x"; fi
+# GNU tar (Git Bash on Windows) cannot read zip and CI runners do not always have unzip; Windows' own tar reads it
+if [ "$ext" = zip ]; then "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$archive" -C "$tmp/x"; else tar -xzf "$archive" -C "$tmp/x"; fi
 for f in $files; do
   [ -e "$tmp/x/$f" ] || { echo "$f is missing from the archive" >&2; exit 1; }
   cp -R "$tmp/x/$f" "$tmp/engine/"
