@@ -1,49 +1,77 @@
 # mqvpn-desktop
 
-Cross-platform desktop GUI client for [mqvpn](https://github.com/mp0rta/mqvpn) (MASQUE over Multipath QUIC), built with **Tauri v2 + Svelte 5 + TypeScript (Vite)**.
+Desktop app for [mqvpn](https://github.com/mp0rta/mqvpn), a VPN that combines
+several internet connections (Wi-Fi, cellular, Ethernet) into one for more
+bandwidth and seamless failover.
 
-Current status: all five screens (Setup assistant, Home, Paths, Stats, Settings) with light/dark themes drive mqvpn's resident service over its management socket, with a system tray. Linux ships as a deb; the macOS and Windows builds are not yet verified on hardware. `npm run dev` runs the UI alone on a simulated connection.
+- Set up by pasting the `mqvpn://` link your server prints
+- Choose per connection: **Use**, **Backup** or **Off**
+- Live throughput and per-path status, in the window and in the tray
+- Kill switch, DNS, scheduler and the other client settings
 
-Design source: `design-mock/design_handoff_mqvpn_gui/` (hi-fi HTML mock, spec README, reference screenshots). The UI is a pixel-faithful port of that mock.
+Runs on Debian/Ubuntu. For macOS and Windows see [macOS and Windows](#macos-and-windows).
+
+## Install
+
+There are no prebuilt packages yet. [Build the deb](#build), download the
+`mqvpn` deb (0.22.0 or later) from the
+[mqvpn releases](https://github.com/mp0rta/mqvpn/releases/latest), and install
+both:
+
+```sh
+sudo apt install ./mqvpn_<version>_amd64.deb ./mqvpn-desktop_<version>_amd64.deb
+```
+
+At first start the app asks to add you to the `mqvpn` group. Sign out and back
+in afterwards.
+
+You also need an mqvpn server; see the
+[mqvpn README](https://github.com/mp0rta/mqvpn#server).
+
+## How it works
+
+The app runs as an ordinary user. The VPN itself runs in
+`mqvpn-desktop.service`, which ships in the `mqvpn` package, and the app
+controls it through the service's management socket. That socket is open to the
+`mqvpn` group only. Installing the app enables and starts the service; removing
+the app stops it. See mqvpn's
+[desktop service guide](https://github.com/mp0rta/mqvpn/blob/main/website/guide/desktop-service.md).
+
+## Build
+
+Needs Node.js, Rust and the
+[Tauri prerequisites](https://tauri.app/start/prerequisites/).
+
+```sh
+npm install
+npm run tauri build   # src-tauri/target/release/bundle/deb/mqvpn-desktop_<version>_<arch>.deb
+```
 
 ## Develop
 
 ```sh
-npm install
-npm run tauri dev    # run the desktop app (384×700 fixed window)
-npm run dev          # frontend only, in a browser at :5173
-npm run build        # svelte-check + production frontend build
-npm run tauri build  # package the app
+npm run tauri dev     # the app, against the real service
+npm run dev           # UI only, in a browser at :5173, with simulated data
+npm run build         # type check + production frontend build
+npm test              # frontend tests
+cargo test --manifest-path src-tauri/Cargo.toml   # backend tests
 ```
 
-Note: if `npm run dev` dies with `ENOSPC` (inotify watcher limit), either raise
-`fs.inotify.max_user_watches` or use a watch-free static serve:
-`NODE_ENV=development npx vite build --mode development --outDir dist-dev && npx vite preview --outDir dist-dev`.
+`npm run tauri dev` needs a running `mqvpn-desktop.service` and your user in the
+`mqvpn` group. `MQVPN_CLIENT_ENDPOINT` overrides the socket path.
 
-The real backend needs a running `mqvpn-desktop.service` (from an mqvpn build whose `system.hello`
-carries `instance_id`) and the user in group `mqvpn`, set up as in mqvpn's
-`website/guide/desktop-service.md`. `MQVPN_CLIENT_ENDPOINT` overrides the management socket path.
-`npm run dev` is the browser mock; `npm run tauri dev` runs the real backend.
+In dev builds, URL query parameters preset the UI state, for example
+`http://localhost:5173/?setup=done&conn=on&screen=paths&theme=dark`. The full
+list is in `applyDevPreset` in `src/store.svelte.ts`.
 
-### Dev-only state presets
+## Layout
 
-In dev builds, URL query params preset app state (handy for screenshots/manual testing):
-`?setup=done&conn=on&screen=paths|stats|settings&adv=1&drop=1&theme=dark|light&ob=1|2`
-e.g. `http://localhost:5173/?setup=done&conn=on&screen=paths&drop=1`
-
-The "Demo: simulate a Wi‑Fi drop" button on the Paths screen is also dev-build only.
-
-## Package (Debian/Ubuntu)
-
-`npx tauri build` → `src-tauri/target/release/bundle/deb/mqvpn-desktop_<version>_amd64.deb`.
-The package is `mqvpn-desktop` (the menu entry stays "mqvpn"); it depends on the
-`mqvpn` package, which ships the engine and `mqvpn-desktop.service`. Installing
-enables and starts that service; removing disables and stops it (an upgrade
-leaves it running). Install both in one go:
-`sudo apt install ./mqvpn_<v>_amd64.deb ./mqvpn-desktop_<v>_amd64.deb`.
-
-At the first start the app asks, through polkit, to add you to group `mqvpn`
-(the service's socket is open to that group only); sign out and back in after it.
+| Path | Contents |
+|---|---|
+| `src/` | Svelte 5 frontend |
+| `src-tauri/` | Rust backend: talks to the service, feeds the UI and the tray |
+| `docs/ipc/` | The frontend–backend contract and the service's control API |
+| `design-mock/` | Design handoff: spec, UI copy, tokens, reference mock |
 
 ## macOS and Windows
 
@@ -135,17 +163,6 @@ npm run tauri build -- --config src-tauri/bundle.macos.conf.json    # or bundle.
 `fetch-engine.sh` downloads the pinned engine release, checks its SHA-256 and
 unpacks it into `src-tauri/engine/`.
 
-## Structure
+## License
 
-- `src/` — Svelte 5 frontend (runes)
-  - `store.svelte.ts` — app state machine (mirror of the mock; M2 replaces the simulation with Tauri events `conn-state` / `path-update` / `stats-tick`)
-  - `derive.ts` — presentation logic (path status, chart geometry, formatting)
-  - `App.svelte`, `screens/` — app shell; Setup, Home, Paths, Stats, Settings
-  - `components/`, `icons.ts`, `theme.css` — shared UI + design tokens
-- `src-tauri/` — Rust backend: the service link, settings and tray (fixed 384×700 window, not resizable)
-
-## Roadmap
-
-- **M2**: drive mqvpn's resident `mqvpn-desktop.service` over its management socket — config generation, service state → Tauri events
-- **M3**: per-path rates from OS interface counters, system tray, auto-reconnect
-- **M4**: privileged daemon (Speedify-style), packaging: deb, dmg, NSIS installer (`.exe`)
+[Apache-2.0](LICENSE), the same as mqvpn.

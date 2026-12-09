@@ -7,3 +7,5 @@ src-tauri/gen/
 /*.zip
 src-tauri/engine/
 src-tauri/.engine.*/
+.claude/
+.superpowers/
