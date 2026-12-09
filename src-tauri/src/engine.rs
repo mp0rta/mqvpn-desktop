@@ -3,7 +3,7 @@
 
 use crate::core::{EngineState, EngineView, Link, Record, SchedulerView};
 use crate::counters::{PathSample, Sample};
-use crate::model::{ApiError, EngineMessage, ErrorCode, MsgLevel, PathStatus, ReorderStats};
+use crate::model::{ApiError, EngineMessage, ErrorCode, MsgLevel, Negotiated, Negotiation, PathStatus, ReorderStats};
 use serde_json::{json, Value};
 
 pub fn hello_params() -> Value {
@@ -66,6 +66,13 @@ pub fn view(status_result: &Value) -> Option<EngineView> {
     let t = &status_result["traffic"];
     let n = |k: &str| t[k].as_u64().unwrap_or(0);
     let sched = &status_result["multipath"]["scheduler"];
+    // absent before engine 0.23.0, null outside tunnel_ready/connected: both unknown
+    let neg = |k: &str| match status_result["negotiated"][k].as_str() {
+        Some("on") => Some(Negotiation::On),
+        Some("refused") => Some(Negotiation::Refused),
+        Some("off") => Some(Negotiation::Off),
+        _ => None,
+    };
     Some(EngineView {
         generation,
         state,
@@ -77,6 +84,7 @@ pub fn view(status_result: &Value) -> Option<EngineView> {
             requested: sched["requested"].as_str().unwrap_or("").into(),
             applied: sched["applied"].as_str().map(Into::into),
         },
+        negotiated: Negotiated { reorder: neg("reorder"), hybrid: neg("hybrid") },
         redundant_paused: status_result["multipath"]["redundant_paused"] == true,
         sample: Sample { rx_bytes: n("rx_bytes"), tx_bytes: n("tx_bytes"), dgram_sent: n("dgram_sent"), dgram_lost: n("dgram_lost"), paths: path_samples },
         idle: s["state"] == "closed",
@@ -200,6 +208,7 @@ mod tests {
       "traffic": {"rx_bytes": 1680, "tx_bytes": 9946, "dgram_sent": 20, "dgram_recv": 20, "dgram_lost": 0, "dgram_acked": 20},
       "multipath": {"scheduler": {"requested": "wlb", "applied": "minrtt"}, "congestion_control": "bbr2",
         "configured_path_count": 2, "active_path_count": 2, "standby_path_count": 0, "redundant_paused": null},
+      "negotiated": {"reorder": "refused", "hybrid": "on"},
       "paths": [
         {"handle": 1, "path_id": 0, "interface": "eth0", "state": "active", "srtt_ms": 1.452, "rx_bytes": 2498, "tx_bytes": 1018, "last_error": null},
         {"handle": 2, "path_id": 1, "interface": "wlan0", "state": "active", "srtt_ms": 0.232, "rx_bytes": 118, "tx_bytes": 1652, "last_error": null}
@@ -254,6 +263,13 @@ mod tests {
         assert_eq!(v.paths, vec![("eth0".to_string(), PathStatus::Active), ("wlan0".to_string(), PathStatus::Active)]);
         assert_eq!((v.scheduler.requested.as_str(), v.scheduler.applied.as_deref()), ("wlb", Some("minrtt")));
         assert!(!v.redundant_paused);
+        assert_eq!(v.negotiated, Negotiated { reorder: Some(Negotiation::Refused), hybrid: Some(Negotiation::On) });
+        // an older service has no such member, and it is null while not connected
+        let mut old = j(STATUS_CONNECTED);
+        old.as_object_mut().unwrap().remove("negotiated");
+        assert_eq!(view(&old).unwrap().negotiated, Negotiated::default());
+        old["negotiated"] = json!({"reorder": null, "hybrid": null});
+        assert_eq!(view(&old).unwrap().negotiated, Negotiated::default());
         assert_eq!(v.sample.rx_bytes, 1680);
         assert_eq!(v.sample.dgram_sent, 20);
         assert_eq!(v.sample.paths[1], PathSample { ifname: "wlan0".into(), rx_bytes: 118, tx_bytes: 1652, srtt_ms: 0.232, active: true });

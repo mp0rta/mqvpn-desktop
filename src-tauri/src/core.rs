@@ -12,6 +12,7 @@ pub enum Out {
     Stats(StatsTick),
     EngineMessage(EngineMessage),
     ServerScheduler(SchedulerStatus),
+    Negotiated(Negotiated),
     Redundant(RedundantPayload),
     BackendInfo(BackendInfo),
     Reorder(ReorderStats),
@@ -27,6 +28,7 @@ impl Out {
             Out::Stats(_) => "stats-tick",
             Out::EngineMessage(_) => "engine-message",
             Out::ServerScheduler(_) => "server-scheduler",
+            Out::Negotiated(_) => "negotiated",
             Out::Redundant(_) => "redundant",
             Out::BackendInfo(_) => "backend-info",
             Out::Reorder(_) => "reorder-stats",
@@ -52,6 +54,7 @@ pub struct EngineView {
     /// By interface name.
     pub paths: Vec<(String, PathStatus)>,
     pub scheduler: SchedulerView,
+    pub negotiated: Negotiated,
     pub redundant_paused: bool,
     pub sample: Sample,
     /// `closed` on the wire; `state` maps `starting` to Closed as well.
@@ -85,6 +88,7 @@ pub struct Core {
     meter: RateMeter,
     messages: Vec<EngineMessage>,
     server_scheduler: Option<SchedulerStatus>,
+    negotiated: Option<Negotiated>,
     redundant_paused: bool,
     /// The session shown; None until a call names one (and again after another instance links).
     generation: Option<u64>,
@@ -117,7 +121,7 @@ impl Core {
             known,
             conn: ConnState::Off, settings, interfaces,
             phase: None, connected_at_ms: None, statuses: BTreeMap::new(), was_active: BTreeSet::new(),
-            attempt: 0, retry_at_ms: None, stats: None, meter: RateMeter::new(), messages: Vec::new(), server_scheduler: None,
+            attempt: 0, retry_at_ms: None, stats: None, meter: RateMeter::new(), messages: Vec::new(), server_scheduler: None, negotiated: None,
             redundant_paused: false, generation: None, session_seq: 0, failure_due: false,
             linked: false, instance: None, mqvpn_version: None, link_error: None,
         }
@@ -134,6 +138,7 @@ impl Core {
             backend: self.backend(),
             messages: self.messages.clone(),
             server_scheduler: self.server_scheduler.clone(),
+            negotiated: self.negotiated,
             session_seq: self.session_seq,
             redundant_paused: self.redundant_paused,
             error: if self.conn == ConnState::Error { self.link_error.clone() } else { None },
@@ -211,6 +216,7 @@ impl Core {
         self.was_active.clear();
         self.attempt = 0;
         self.server_scheduler = None;
+        self.negotiated = None;
         self.meter.reset();
         self.stats = None;
     }
@@ -277,8 +283,12 @@ impl Core {
                 self.server_scheduler = Some(st.clone());
                 outs.push(Out::ServerScheduler(st));
             }
+            if self.negotiated != Some(view.negotiated) {
+                self.negotiated = Some(view.negotiated);
+                outs.push(Out::Negotiated(view.negotiated));
+            }
         }
-        if matches!(self.conn, ConnState::Off | ConnState::Error) { self.server_scheduler = None; }
+        if matches!(self.conn, ConnState::Off | ConnState::Error) { self.server_scheduler = None; self.negotiated = None; }
 
         let paused = view.redundant_paused && view.state == EngineState::Connected;
         if paused != self.redundant_paused {
@@ -331,6 +341,7 @@ impl Core {
                 self.connected_at_ms = None;
                 self.retry_at_ms = None;
                 self.server_scheduler = None;
+                self.negotiated = None;
                 self.stats = None;
                 self.statuses.clear();
                 self.link_error = Some(e.clone());
@@ -406,7 +417,7 @@ mod tests {
     fn v(generation: u64, state: EngineState) -> EngineView {
         EngineView {
             generation, state, connected_at_ms: None, next_retry_at_ms: None, last_error: None, paths: vec![],
-            scheduler: SchedulerView { requested: "wlb".into(), applied: None }, redundant_paused: false,
+            scheduler: SchedulerView { requested: "wlb".into(), applied: None }, negotiated: Default::default(), redundant_paused: false,
             sample: Default::default(), idle: state == Closed,
         }
     }
@@ -669,6 +680,20 @@ mod tests {
         assert_eq!(scheduler_of(&c.apply(&up, 0)), None);
         c.apply(&v(1, Closed), 0);
         assert_eq!(c.snapshot().server_scheduler, None);
+    }
+    #[test] fn negotiated_emitted_when_it_differs() {
+        let neg = |o: &[Out]| o.iter().find_map(|x| match x { Out::Negotiated(n) => Some(*n), _ => None });
+        let mut c = core();
+        assert_eq!(neg(&c.apply(&v(1, Connecting), 0)), None);
+        // an older service: both unknown, said once
+        assert_eq!(neg(&c.apply(&v(1, Connected), 0)), Some(Negotiated::default()));
+        let n = Negotiated { reorder: Some(Negotiation::Refused), hybrid: Some(Negotiation::On) };
+        let up = EngineView { negotiated: n, ..v(1, Connected) };
+        assert_eq!(neg(&c.apply(&up, 0)), Some(n));
+        assert_eq!(neg(&c.apply(&up, 0)), None);
+        assert_eq!(c.snapshot().negotiated, Some(n));
+        c.apply(&v(1, Closed), 0);
+        assert_eq!(c.snapshot().negotiated, None);
     }
     #[test] fn redundant_follows_the_level() {
         let paused = |s| EngineView { redundant_paused: true, ..v(1, s) };

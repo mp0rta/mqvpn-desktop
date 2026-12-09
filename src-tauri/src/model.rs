@@ -185,6 +185,17 @@ pub struct SchedulerStatus {
     pub server: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Negotiation { On, Refused, Off }
+
+/// A member is None when the service does not say (an engine before 0.23.0).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Negotiated {
+    pub reorder: Option<Negotiation>,
+    pub hybrid: Option<Negotiation>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RedundantPayload {
@@ -204,6 +215,7 @@ pub struct Snapshot {
     /// Oldest first, capped at 200.
     pub messages: Vec<EngineMessage>,
     pub server_scheduler: Option<SchedulerStatus>,
+    pub negotiated: Option<Negotiated>,
     pub session_seq: u64,
     pub redundant_paused: bool,
     /// Some only while conn == Error: a window that loads while the service is down has no event to learn it from.
