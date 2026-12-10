@@ -581,7 +581,7 @@ the backend never synthesizes a phase it cannot observe.
 "Server unreachable — retrying in Ns" (from `reconnect-pending`), per the
 handoff README §Interactions.
 
-**Kill switch while reconnecting:** from engine v0.23.0-beta2 the block holds
+**Kill switch while reconnecting:** from engine v0.23.0 the block holds
 while the engine reconnects, on Linux, macOS and Windows (Windows through
 v0.23.0-beta1 removed it on entering RECONNECTING: mqvpn#601). It starts with
 the first connection on macOS and Windows, before it on Linux, and ends when
