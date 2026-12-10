@@ -1,267 +1,4 @@
-# mqvpn-desktop — GUI ⇄ Backend API Specification (v1, rev14)
-
-Status: **draft for review** · Target: M2 (resident service integration)
-Companion document: [`mqvpn-client-control-api.md`](./mqvpn-client-control-api.md)
-(superseded by mqvpn `docs/client-mgmt-api.md`; kept for the upstream asks it
-lists).
-
-<details><summary>Revision changelog — remove at merge</summary>
-
-rev13 → rev14 (macOS and Windows, 2026-12-09; spec `docs/superpowers/specs/2026-12-08-macos-windows-port-design.md`):
-- §3: `NetInterface.ifname` is the BSD name on macOS (`en0`) and the
-  adapter's name on Windows (`Wi-Fi`); `up` there is the operational state.
-- §3.1: `interfaces` lists only physical Wi-Fi, Ethernet and cellular
-  interfaces; `RTM_DELLINK` is named as the Linux mechanism.
-- §4: on macOS, while the install or upgrade prompt is open, the worker
-  sends no `session.connect` and emits `backend-error` `service-unavailable`
-  instead.
-- §7: `service-denied` on macOS means the account is not an administrator,
-  with its own message.
-- §8: the macOS settings path (user-readable only, as on Linux); a file
-  that does not parse is kept as `settings.json.bad`.
-- §9: the service per system: Linux unit `mqvpn-desktop.service`, macOS
-  LaunchDaemon `dev.mp0rta.mqvpn.client`, Windows service `mqvpn`.
-- §9.1: the endpoint per system (macOS `/var/run/mqvpn/client.sock`,
-  Windows `%ProgramData%\mqvpn\client.sock`).
-- §9.2: Windows first run adds the account to group `mqvpn` through UAC;
-  macOS installs the service when it is missing and the account is an
-  administrator, and replaces an older one after an idle first status,
-  each prompt once per run and neither while `MQVPN_CLIENT_ENDPOINT` is set.
-
-rev12 → rev13 (mobile parity, 2026-12-08; spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`):
-- §3: `AppSettings` gains `redundantPorts`, `reorderEnabled`,
-  `reorderProfile`, `reorderPorts`, `hybridEnabled`, `hybridTcpMode`, `pmtud`
-  and `pathBackup`; `scheduler` adds `'failover'` (the Backup split);
-  `PathSnapshot.backup` reports whether the interface is a backup.
-- §8: config rows for `backup_paths`, `redundant_ports`, `reorder` /
-  `reorder_rules`, `hybrid` and `pmtud`, each sent only while its feature is
-  on; `save_settings` refuses an invalid redundant or reorder port list, and
-  an invalid stored redundant list is sent as typed so the engine refuses it.
-- The Backup role returns, reversing D8 (rev6): `pathRoles` stays
-  `use` / `off`, and `pathBackup` (absent = cellular) says which interfaces
-  are backups under the Backup split.
-- §4: `set_path_role` takes an optional `backup`; absent leaves the flag
-  as stored, so Off then Use keeps an interface among the backups.
-- §10: a `standby` path is not down (idle by design under Backup, and again
-  after a failback).
-- §11: how the GUI derives Use / Backup / Off from `role`, `backup` and the
-  split.
-- §10 / §11: under the Backup split only a lost primary raises the failover
-  banner; rows for the Paths
-  role control and intro line, the four split rows, the redundant and
-  reorder port fields, TCP boost, packet size, the field errors and the
-  dimmed connect button; the scheduler label maps `failover` → "Backup".
-- Grounding: needs mqvpn `main` at commit 4ef2775 for these keys.
-- §5 / §9.6: `reorder-stats` carries the service's `stats.reorder` counters
-  once a second while `conn` is `on` and `reorderEnabled`; a service without
-  the method is not asked again on that attach. `residenceBuckets` needs
-  mqvpn's `residence_buckets` member (mqvpn#587, in mqvpn 0.22.0), else `null`.
-- §10: rows for the Statistics "Reorder recovery" and "Buffer wait" charts
-  and the four reorder rows.
-- §3 / §4 / §8: connection links. `AppSettings.serverPin` (the server-key pin,
-  sent as `pin` when non-empty); `parse_link` parses a pasted `mqvpn://` link
-  exactly as mqvpn's `mqvpn_link_parse` does and returns `ParsedLink` or
-  `"invalid"` / `"unusableKey"`. No desktop check of `pin` with
-  `insecure: true`: the engine refuses that session (`CONFIG_INVALID`).
-
-rev11 → rev12 (defects from the service integration, 2026-12-07):
-- §9.1 / §7: the watchdog measures the age of the oldest unanswered request
-  (was: silence on the line) and waits 60 s (was 15 s), so a session start
-  that resolves a name slowly is no longer reported as `ipc-lost`.
-- §9.4: an accepted connect ends the "old backlog" of a first attach, so a
-  connect sent while the backlog is still being listed reports its failure.
-- §9.5: Quit while detached attaches once to send the disconnect (was:
-  answers at once). A connect from the tray that fails raises the window.
-- §9.6: a `status.get` that is not a sample also resets the meter while
-  `conn` is not `on`; a sample that yields no tick keeps the shown stats.
-- §9.3 / §9.6: a path without an interface name counts for `latencyMs`.
-- §9.4: notes that CMP 1.0 has no record type with `notify: true`.
-- §7: the error banner shows `detail` as its tooltip.
-- §9.2: first run on Linux asks polkit to add the user to group `mqvpn`.
-- §1: one app per login session; a second start shows the first's window.
-- §5: a `sessionSeq` change also drops the banner on show, so an error of
-  the last session does not stay over one started from the tray.
-
-rev10 → rev11 (resident service replaces the sidecar, 2026-12-07; spec `docs/superpowers/specs/2026-12-07-service-cmp-design.md`):
-- §9 rewritten: one worker thread owns the link to `mqvpn-desktop.service`
-  over the client management socket (CMP); `status.get` is the only source
-  of state, event records feed engine messages and trigger error delivery.
-  The helper, the sidecar, the Phase A/B/C split and the log grammar are
-  gone. §1.2 names the worker's emits under the core lock as the serialized
-  actor.
-- §3/§5: `sessionSeq` on `Snapshot` and `conn-state` scopes a session (the
-  frontend resets its list and charts when it changes, not on
-  `off → connecting`); new events `redundant` (`Snapshot.redundantPaused`)
-  and `backend-info` (`Snapshot.backend`); `Snapshot.error` (the link error
-  while `conn` is `error`); `EngineMessage.code` removed (the redundant
-  banners come from `redundant`); `SchedulerStatus.requested` is a
-  `string`; `backend.ipc` is `'cmp' | null`; `latencyMs`/`lossPct` carry
-  real values.
-- §4: `connect`/`disconnect` return before the service answers; the
-  service's refusal arrives as `backend-error`.
-- §7: `elevation-denied` and `spawn-failed` removed; `service-unavailable`
-  and `service-denied` added; errors map from CMP codes; `conn: error`
-  means only "the service cannot be reached".
-- §8: the config object is sent in `session.connect`; no file is written.
-
-rev9 → rev10 (mqvpn #584, resident service, 2026-12-07):
-- §5, §9.2: with the resident service (mqvpn #584) the GUI cannot read the
-  client's stderr or its log (both readable by administrators only), so
-  `engine-message` comes from the CMP event log: `warning`/`error` events and
-  the two `multipath.redundant_*` events (§9.2.1). Fewer messages than the
-  Phase A log bridge: library and xquic diagnostics are not in the event log.
-- §8, §9.1.4: the TUN device is `mqvpn-desktop`, not mqvpn's default
-  `mqvpn0`, which `mqvpn-client@` units use; the two cannot both run with the
-  same name.
-- §8: `save_settings` refuses a `dns` that is not an IPv4 or IPv6 address
-  literal (mqvpn refuses host names and zoned addresses with 1002).
-
-rev8 → rev9 (tray, 2026-12-04):
-- `AppSettings.traySpeed: boolean` (default `true`): the tray shows ↓↑ Mbps
-  beside its icon. Read by the backend's tray only; not in the mqvpn config
-  (§8). Unlike the connection settings, the GUI lets it change while
-  connected.
-- `PathSnapshot.wasActive`: the backend owns the "carried traffic this
-  session" fact (the degraded rule, window dot and tray alike); the GUI no
-  longer derives it from the event history it happened to see.
-- §3.1: an interface that vanishes mid-session while mqvpn still reports
-  its path stays in `interfaces` with `up: false` (USB adapter unplug).
-
-rev7 → rev8 (mqvpn v0.18.0, 2026-10-20):
-- **Grounding**: the pin is mqvpn `main` after v0.18.0 with the interface
-  name in the path line merged (#411); no branch merge any more.
-- §8: generated config sets `cc` — `bbr` with redundant mode, else `bbr2`
-  (mqvpn's recommendation with redundant mode; its Android app does the
-  same).
-- §8: the server key is `AllowClientScheduler = true` (rev6/rev7 said `on`,
-  which mqvpn reads as false).
-- §9.1.3: the client library's own lines carry `[conn:<N>] ` after `[lib] `
-  (rev7 missed it, so the scheduler, redundant and TLS lines never matched).
-- §9.1.2: the helper starts mqvpn with SIGPIPE ignored, and its sweep reads
-  the comment as `iptables -S` prints it, in quotes. Before this, a backend
-  crash left the kill switch's DROP rules behind: the internet stayed cut
-  until the next connect.
-
-rev6 → rev7 (settings lock, server scheduler, engine messages; 2026-10-19):
-- **Settings are read-only while a session is live** (Android parity). This is
-  a UI rule: `connecting`/`on`/`reconnecting` disables every Settings control
-  and the Use/Off control. The backend does not reject `save_settings` /
-  `set_path_role` while live (they still only take effect at the next
-  connect, §4), so the lock is not a security boundary.
-- **Server scheduler status**: new event `server-scheduler` and
-  `Snapshot.serverScheduler` (`SchedulerStatus { requested, server }`), fed by
-  the two `[lib] server scheduler…` log lines (§9.1.3). The UI warns when the
-  server did not apply the requested scheduler and shows "✓ applied by the
-  server" when it did (§10).
-- **Engine messages**: new event `engine-message` and `Snapshot.messages`
-  (`EngineMessage[]`, oldest first, last 200): every mqvpn `[WRN]`/`[ERR]`
-  line (and bare `error: …` line) plus the two redundant-mode INF notices, so
-  nothing mqvpn says is dropped. `notify` says whether the UI may raise a
-  banner for it (false for xquic's own diagnostics and for lines that already
-  drive state); `code` marks the two redundant notices.
-- §8: scheduler row no longer says "no GUI surface for it yet".
-- Fix round 1 (same day):
-  - Banner slot: the generic engine banners and the two scheduler banners
-    **auto-dismiss after 8 s**, so one warning (e.g. the `--insecure` notice
-    printed on every connect) cannot hold the slot for the whole session. A
-    generic **error** may replace a generic warning or a scheduler banner;
-    nothing generic replaces any other banner (failover, reconnect, TLS,
-    redundant, a generic error). The persistent record is the Settings
-    "applied / not applied by the server" note and the Engine messages list.
-  - `notify` is also `false` for a line that already drives state (the TLS
-    rejection), so it no longer raises a generic banner next to its own
-    `tls-failed` one. The line stays in the list.
-  - Bare `error: …` lines (mqvpn's argument/startup errors, printed without
-    timestamp or level tag) are engine messages: level `error`, `notify`
-    `true`, `text` = the whole line.
-  - The mismatch banner names the chosen mode as "Redundant" when
-    `settings.redundant` is true (it requests `minrtt`; settings are locked
-    during a session, so the current value is the one used at connect).
-
-rev5 → rev6 (M2 sidecar decisions, 2026-10-18; spec `docs/superpowers/specs/2026-10-15-m2-sidecar-design.md`):
-- **Grounding corrected**: the bundled mqvpn is the commit in
-  `scripts/mqvpn-pin` — mqvpn branch `feat/path-line-iface` merged with
-  `main` (post-v0.17.0; includes redundant mode #388 and scheduler
-  negotiation). rev5's claim that v0.17.0 negotiates the scheduler was wrong:
-  `request_server_scheduler` / `AllowClientScheduler` landed after the tag.
-- **Backup role removed** (D8; reversed in rev13 by `pathBackup` and the `failover` scheduler): `PathRole = 'use' | 'off'`; a stored/incoming
-  `backup` loads as `use`. `pathRoles` defaults to `use` for every kind (no
-  cellular→backup default). §11 row 5 (backup ∧ active → "Standby") removed
-  and rows renumbered; an engine-reported `standby` still renders "Standby".
-  [GAP-2] (per-path roles in config) dropped. Phase C `set_path_role` stays
-  as future work with `use`/`off` only.
-- **Redundant mode** (D1): `AppSettings.redundant: boolean` (default
-  `false`); `scheduler` narrows to `'wlb' | 'minrtt'` (a stored `backup_fec`
-  loads as `wlb`). Config always emits `"redundant"` (§8).
-- §8: generated config also sets `tun_name: "mqvpn0"` and
-  `log_level: "info"`; GUI-only state (theme, setupDone) stays in the
-  frontend's localStorage because no §4 command carries it; the server must
-  allow client scheduler choice for it to affect downloads.
-- §7: close reason "connection closed" maps to `unreachable` (not `engine`):
-  libmqvpn never emits `MQVPN_ERR_TIMEOUT`, so ordinary loss of the server
-  arrives as "connection closed".
-- §9.1.3: path line is `path <handle> (<iface>) -> <status_label>` (U1, D6);
-  the join is by interface name, the handle-order fallback is dropped, and
-  lines with iface `?` are ignored.
-- §9.1.4: tunnel-wide rates and totals come from the TUN device counters
-  (`mqvpn0`); per-path rates split that total by each NIC's share of the
-  `paths`-member NIC counters, so the per-path values always sum to the total.
-- §10: title dot degraded = a `use` path that was active this session and is
-  no longer active (interface down or status not active); failover banner
-  copy = the D7 templates, and no banner when no path remains (the reconnect
-  banner takes over).
-
-rev4 → rev5 (re-grounded on mqvpn main, v0.17.0, 2026-10-14):
-- Grounding bumped to v0.17.0 / callback ABI 3; the four parsed log lines
-  re-verified byte-identical on main.
-- §8: generated config sets `request_server_scheduler: true` so the user's
-  scheduler choice actually reaches a v0.17.0 server; note that the server
-  may decline (`AllowClientScheduler` off) and where the effective value is
-  readable.
-
-rev3 → rev4 (review round 3):
-- **Handle↔ifname join corrected**: handles are a monotonic counter, never
-  reused — a drop→re-add recovery breaks config-order mapping exactly in the
-  failover scenario. The upstream ask now includes carrying the interface
-  name in the path status line; until then, recovered paths are honestly
-  unattributed in Phase A (§9.1.3).
-- Path status line: `unknown` label tolerated (§9.1.3); `other` interface
-  kind defaults to `use` (§8); stale-rule sweep actor corrected to the
-  helper (§9.1.2); Phase C re-enable cost single-homed in companion §5.6.
-
-rev2 → rev3 (review round 2):
-- **Phase B sourcing fixed**: the stderr log stream stays authoritative for
-  `conn-state` transitions and `reconnect-pending` in every phase; IPC
-  polling supplies counters/paths/latency only. A 500 ms poll can skip
-  intermediate connect states entirely, and `reconnect-pending` has no IPC
-  source (§9).
-- **Phase A path status sourced**: the parsed log set gains the platform's
-  path-event line; handle↔ifname join assumption stated (§9). Without it,
-  Phase A could never show "Lost"/"Standby" or the failover banner.
-- **Helper escalation made fail-safe**: after SIGKILL the helper sweeps the
-  engine's PID-tagged kill-switch rules and restores DNS; it also sweeps
-  stale rules at the start of the next `connect` (§9.1). SIGKILL previously stranded a
-  kernel-level DROP + resolv.conf override — a blackholed host.
-- Event/invoke FIFO delivery declared a backend obligation (§1.2).
-- Phase B/C `disconnect` = IPC command; stdin-EOF retained as crash-safety
-  net (§4, §9).
-- `pathRoles` defaults are kind-based — cellular defaults to `backup`,
-  matching the mock (§8).
-- `backend.ipc = null` defined (§3); kill-switch caveat stripped of internal
-  symbol names (§6); Off re-enable caveat aligned with companion §5.6.
-- Companion renumbered (§10 stub removed): references updated
-  (asks now companion §12).
-
-rev1 → rev2 highlights: `off` role redesigned to PATH_ABANDON (frozen has no
-draft-21 wire codepoint); kill-switch reconnect leak documented; Phase-A
-privilege model (elevated helper, stdin-EOF lifetime); orphaned
-surface removed (TunnelInfo, list_interfaces, dev-simulate, masking split,
-seq/tick); subscribe→buffer→snapshot→replay; 256 KB cap; labels-only.
-
-KEPT (defended): five `ConnState`s (handoff requires explicit error state and
-reconnect banner); three observable `ConnPhase`s + presentation note;
-traceability table (§10); helper stdin-EOF lifetime for Phase A.
-</details>
+# mqvpn-desktop — GUI ⇄ Backend API Specification (v1)
 
 This document is the contract between the Svelte frontend (`src/`) and the Rust
 backend (`src-tauri/`) of mqvpn-desktop. The frontend never talks to the mqvpn
@@ -270,14 +7,11 @@ service directly; everything crosses this boundary.
 Grounding: written against mqvpn's client management protocol (CMP 1.0,
 mqvpn `docs/client-mgmt-api.md`) served by the resident service (Linux unit
 `mqvpn-desktop.service`, macOS LaunchDaemon `dev.mp0rta.mqvpn.client`,
-Windows service `mqvpn`), from an
-mqvpn build whose `system.hello` result carries `instance_id` (`main` after
-mqvpn #584 and #585; planned for v0.22.0). The rev13 settings (Backup split,
-reorder, TCP boost, PMTUD, redundant ports) need mqvpn `main` at commit
-4ef2775ecbb7f33189110a5e1762206a99cc9d20, planned v0.22.0; an older service
-ignores their keys silently. Where the
-GUI needs something mqvpn does not provide today, the item is marked
-**[GAP]** with the planned resolution in the companion document.
+Windows service `mqvpn`), from mqvpn 0.22.0 or later: its `system.hello`
+result carries `instance_id`, and it knows the keys for the Backup split,
+reorder, TCP boost, PMTUD and redundant ports (an older service ignores those
+keys silently). Where the GUI needs something mqvpn does not provide, the
+item is marked **[GAP]**.
 
 ---
 
@@ -401,7 +135,7 @@ export interface AppSettings {
   hybridEnabled: boolean;    // TCP boost (default false)
   hybridTcpMode: 'auto' | 'stream' | 'raw'; // default 'auto'
   pmtud: boolean;            // default false
-  ipv6: boolean;             // [GAP-1] → companion §7.3
+  ipv6: boolean;             // [GAP-1]: stored, not applied (§8)
   pathRoles: Record<string, PathRole>; // ifname → role
   pathBackup: Record<string, boolean>; // ifname → backup; absent = kind == 'cellular'
   traySpeed: boolean;        // ↓↑ Mbps beside the tray icon (default true)
@@ -482,7 +216,7 @@ interface returns, mqvpn drops the path, or the session ends.
 `path-update`; **membership** (`off` ⇄ `use`) and a change of the backup
 flag apply at next connect; the engine's traffic placement is unchanged until then. The UI renders the
 desired role (see §11 approximation note). CMP 1.0 has no method to change a
-path's role live; companion §5.6 remains the proposal for one.
+path's role live.
 
 Rules:
 
@@ -571,15 +305,14 @@ RECONNECTING             reconnecting     —                 red banner + retry
 
 Note — "Verifying server identity…": TLS server-certificate verification
 completes inside the QUIC handshake, i.e. within libmqvpn's CONNECTING; there
-is no separate observable state for it. The design mock's four visible steps
+is no separate observable state for it. The UI's four visible steps
 are preserved as **presentation** (non-normative): on entering AUTHENTICATING
 the frontend shows "Verifying server identity…" briefly, then
 "Authenticating…". The wire (`phase`) carries only real, observable states —
 the backend never synthesizes a phase it cannot observe.
 
 `reconnecting` renders as: title "Connecting…", red banner
-"Server unreachable — retrying in Ns" (from `reconnect-pending`), per the
-handoff README §Interactions.
+"Server unreachable — retrying in Ns" (from `reconnect-pending`).
 
 **Kill switch while reconnecting:** from engine v0.23.0 the block holds
 while the engine reconnects, on Linux, macOS and Windows (Windows through
@@ -662,23 +395,20 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `pmtud` | `false` | `pmtud: true` iff on |
 | — | — | `mode: "client"`, `tun_name: "mqvpn-desktop"`, `log_level: "info"` (fixed; the TUN name is not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use: the two cannot both run with the same name) |
 | `traySpeed` | `true` | — (the backend's tray reads it; changeable while connected) |
-| `ipv6` | `true` | — until [GAP-1] lands (companion §7.3); persisted but inert, per the mock |
+| `ipv6` | `true` | — until [GAP-1] lands; persisted but inert |
 
-\* The mock's demo default is `true`; the shipped default is `false`
-(secure-by-default), with the setup assistant toggle as designed.
+\* The default is `false` (secure by default); the setup assistant has a
+toggle for it.
 
 All fields apply at next connect. `role: 'off'` paths are excluded from the
 generated `paths` array. Within `paths` and within `backup_paths`, interfaces
 that are up come first: the engine starts on the first name and waits 5 s on a
 dead one before it moves on.
 
-**[GAP-1] `ipv6`** is an upstream config addition; syntax and semantics are
-single-homed in the companion document (§7.3). **[GAP-2] path roles** is
-**dropped (2026-10-18)**; since rev13 Backup is the `failover` scheduler with
-`backup_paths`, which mqvpn provides (spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md`), so the companion's
-§7.1/§7.2 remain only as an upstream proposal that mqvpn-desktop does not need.
+**[GAP-1] `ipv6`**: mqvpn's client has no setting that turns IPv6 in the
+tunnel on or off, so the value is stored and not applied.
 
-## 9. Backend ⇄ mqvpn service (M2 architecture)
+## 9. Backend ⇄ mqvpn service
 
 The client runs as a resident system service (Linux unit
 `mqvpn-desktop.service`, macOS LaunchDaemon `dev.mp0rta.mqvpn.client`,
@@ -927,12 +657,12 @@ An error reply raises no error. JSON-RPC `-32601` (method not found) stops
 the requests until the next attach; any other error, such as 1000
 `unavailable` between sessions, is dropped and the next one goes out as usual.
 
-## 10. Traceability — every mock element has a data source
+## 10. Traceability — every UI element has a data source
 
-| Mock element (design README) | API source |
+| UI element | API source |
 |---|---|
 | Title-bar status dot (and tray icon) | `conn-state.conn` (+ degraded: while `on`, a `use` path with `wasActive` that is no longer active — interface down or status neither `active` nor `standby` (idle by design) — from `path-update`; a path that never became active does not count) |
-| Tray icon + Connect/Disconnect menu (M3) | same sources as title dot; menu → `connect`/`disconnect` |
+| Tray icon + Connect/Disconnect menu | same sources as title dot; menu → `connect`/`disconnect` |
 | Home connect button / status title | `conn-state` |
 | Connect sub-steps ×4 | `conn-state.phase` (§6 note) |
 | "Protected · MM:SS" | `connectedAtMs` (frontend clock) |
@@ -967,7 +697,7 @@ the requests until the next attach; any other error, such as 1000
 | Server footer | `settings.serverAddr` |
 | Setup step 3 interface list | `Snapshot.interfaces` + `path-update` |
 | "mqvpn 0.5.0 · MASQUE…" fine print | `Snapshot.backend.mqvpnVersion` + `backend-info` |
-| Demo: simulate a Wi‑Fi drop (dev builds) | frontend-only: dev builds retain the mock store's simulation; not a backend API (an unprivileged backend cannot induce a real drop) |
+| Demo: simulate a Wi‑Fi drop (dev builds) | frontend-only: dev builds keep a simulated store; not a backend API (an unprivileged backend cannot induce a real drop) |
 
 ## 11. Path presentation mapping (normative)
 
@@ -994,9 +724,9 @@ Evaluated top-down per path; first match wins:
 Real causes behind row 3: `degraded` = transport failing while the link is
 up (retry/backoff in progress); `closed` with the interface up = retries
 exhausted or peer abandoned the path. Carrier loss usually flips
-`up == false` first and lands in row 1, matching the mock's "Not connected";
-the mock's red "Lost" moment corresponds to rows where the link still looks
-up. Colors/opacity per the design README (owned there, not here).
+`up == false` first and lands in row 1, "Not connected"; the red "Lost"
+state corresponds to rows where the link still looks up. Colors and opacity
+are the frontend's, not this document's.
 
 ## 12. Versioning
 

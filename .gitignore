@@ -13,4 +13,5 @@ src-tauri/.engine.*/
 CLAUDE.md
 design-mock/
 docs/macos-windows-port.md
+docs/ipc/mqvpn-client-control-api.md
 docs/superpowers/

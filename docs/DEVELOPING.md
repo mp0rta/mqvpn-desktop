@@ -63,4 +63,4 @@ list is in `applyDevPreset` in `src/store.svelte.ts`.
 |---|---|
 | `src/` | Svelte 5 frontend |
 | `src-tauri/` | Rust backend: talks to the service, feeds the UI and the tray |
-| `docs/ipc/` | The frontend–backend contract and the service's control API |
+| `docs/ipc/` | The frontend–backend contract |
