@@ -12,6 +12,5 @@ src-tauri/.engine.*/
 # internal working documents, kept locally
 CLAUDE.md
 design-mock/
-docs/ipc/
 docs/macos-windows-port.md
 docs/superpowers/

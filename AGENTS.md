@@ -8,7 +8,9 @@ Notes for people and coding agents who change this repository.
 - Before a change is done, run `npm run build` (type check and production
   build), `npm test`, and `cargo test --manifest-path src-tauri/Cargo.toml`.
 - Do not reword or restyle the UI text and design tokens without asking.
-- The frontend shows only what the backend reports; it does not invent state.
+- `docs/ipc/` is the contract between the frontend and the backend. The
+  frontend does not invent state the contract does not provide; a change to
+  what crosses that boundary changes the document in the same commit.
 - Commit subjects are one line, `type(scope): subject`.
 
 How to build and run the app: [docs/DEVELOPING.md](docs/DEVELOPING.md).
