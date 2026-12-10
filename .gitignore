@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-dev/
+src-tauri/target/
+src-tauri/gen/
+*.local
+/*.zip
+src-tauri/engine/
+src-tauri/.engine.*/
+.claude/
+.superpowers/
+# internal working documents, kept locally
+CLAUDE.md
+design-mock/
+docs/macos-windows-port.md
+docs/ipc/mqvpn-client-control-api.md
+docs/superpowers/

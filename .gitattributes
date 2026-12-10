@@ -1,0 +1,2 @@
+*.sh text eol=lf
+scripts/engine-pin text eol=lf

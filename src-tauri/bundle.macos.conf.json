@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "engine/": "engine/",
+      "macos/install-service.sh": "engine/install-service.sh",
+      "macos/uninstall-service.sh": "engine/uninstall-service.sh"
+    }
+  }
+}
