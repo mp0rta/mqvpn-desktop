@@ -115,7 +115,6 @@ export interface AppSettings {
   dns: string;
   scheduler: Scheduler;
   redundant: boolean;
-  ipv6: boolean;
   traySpeed: boolean; // ↓↑ Mbps beside the tray icon; tray only, not in the mqvpn config
   redundantPorts: string; // '' = all UDP
   reorderEnabled: boolean;

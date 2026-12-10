@@ -119,7 +119,6 @@ pub struct AppSettings {
     pub hybrid_enabled: bool,
     pub hybrid_tcp_mode: HybridTcpMode,
     pub pmtud: bool,
-    pub ipv6: bool,
     pub path_roles: BTreeMap<String, PathRole>,
     /// absent: a backup when cellular (`settings::is_backup`)
     pub path_backup: BTreeMap<String, bool>,
@@ -147,7 +146,6 @@ impl Default for AppSettings {
             hybrid_enabled: false,
             hybrid_tcp_mode: HybridTcpMode::Auto,
             pmtud: false,
-            ipv6: true,
             path_roles: BTreeMap::new(),
             path_backup: BTreeMap::new(),
             tray_speed: true,

@@ -49,7 +49,6 @@ export interface Settings {
   dns: string;
   scheduler: Scheduler;
   redundant: boolean;
-  ipv6: boolean;
   traySpeed: boolean;
   redundantPorts: string;
   reorderEnabled: boolean;
