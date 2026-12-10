@@ -581,12 +581,12 @@ the backend never synthesizes a phase it cannot observe.
 "Server unreachable — retrying in Ns" (from `reconnect-pending`), per the
 handoff README §Interactions.
 
-**Kill-switch caveat (Windows, through v0.23.0-beta1):** on Windows the engine
-removes its kill-switch rules on entering RECONNECTING and re-installs them
-only once the tunnel is back up, so traffic can leak during the reconnect
-window even with "Kill switch" ON (fix: mqvpn#601). Linux and macOS keep the
-block while reconnecting. Until the Windows fix is in the pinned engine, the
-reconnect banner copy must not say traffic is blocked.
+**Kill switch while reconnecting:** from engine v0.23.0-beta2 the block holds
+while the engine reconnects, on Linux, macOS and Windows (Windows through
+v0.23.0-beta1 removed it on entering RECONNECTING: mqvpn#601). It starts with
+the first connection on macOS and Windows, before it on Linux, and ends when
+the session closes. The Linux package uses the system's engine, so this
+depends on the installed `mqvpn` version there.
 
 ## 7. Error model
 
