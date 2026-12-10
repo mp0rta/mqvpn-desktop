@@ -7,7 +7,7 @@ The app runs as an ordinary user. The VPN itself runs in
 controls it through the service's management socket. That socket is open to the
 `mqvpn` group only. Installing the app enables and starts the service; removing
 the app stops it. See mqvpn's
-[desktop service guide](https://github.com/mp0rta/mqvpn/blob/main/website/guide/desktop-service.md).
+[desktop service guide](https://github.com/mqvpn/mqvpn/blob/main/website/guide/desktop-service.md).
 
 ## Build
 
