@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>All your connections. One stronger connection.</strong><br>
-  The <a href="https://github.com/mp0rta/mqvpn">mqvpn</a> app for Linux, macOS and Windows.
+  The <a href="https://github.com/mp0rta/mqvpn">mqvpn</a> client app for Linux, macOS and Windows.
 </p>
 
 <p align="center">
