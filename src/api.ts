@@ -1,4 +1,4 @@
-// Contract types from docs/ipc/gui-backend-api.md §3/§5/§7 (shapes verbatim).
+// Contract types of the GUI–backend contract, §3/§5/§7 (shapes verbatim). The § numbers in this code refer to that document, which is kept outside the repository.
 // Scheduler is narrowed to what the GUI exposes; the backend also accepts 'backup_fec'.
 
 export type ConnState = 'off' | 'connecting' | 'on' | 'reconnecting' | 'error';

@@ -21,7 +21,7 @@ import type {
 } from './api';
 import type { Path, PathKind } from './types';
 
-// Tauri adapter for docs/ipc/gui-backend-api.md §4/§5. No store import: the store wires it.
+// Tauri adapter for the GUI–backend contract §4/§5. No store import: the store wires it.
 
 export type BackendEvent =
   | { type: 'conn-state'; payload: ConnStateEvent }

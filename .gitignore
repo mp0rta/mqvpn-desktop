@@ -9,3 +9,9 @@ src-tauri/engine/
 src-tauri/.engine.*/
 .claude/
 .superpowers/
+# internal working documents, kept locally
+CLAUDE.md
+design-mock/
+docs/ipc/
+docs/macos-windows-port.md
+docs/superpowers/
