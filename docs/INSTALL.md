@@ -1,14 +1,14 @@
 # Install
 
 You also need an mqvpn server; see the
-[mqvpn README](https://github.com/mp0rta/mqvpn#server).
+[mqvpn README](https://github.com/mqvpn/mqvpn#server).
 
 ## Linux (Debian/Ubuntu)
 
 Download the deb (amd64) from the
 [latest release](https://github.com/mqvpn/mqvpn-desktop/releases/latest), or
 [build it](DEVELOPING.md#build). Download the `mqvpn` deb (0.22.0 or later)
-from the [mqvpn releases](https://github.com/mp0rta/mqvpn/releases/latest),
+from the [mqvpn releases](https://github.com/mqvpn/mqvpn/releases/latest),
 and install both:
 
 ```sh

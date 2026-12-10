@@ -15,7 +15,7 @@ eval "want=\${SHA256_$1:-}"
 tmp=$(mktemp -d "$root/src-tauri/.engine.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 archive=$tmp/mqvpn.$ext
-curl -fsSL -o "$archive" "https://github.com/mp0rta/mqvpn/releases/download/$TAG/mqvpn_${VERSION}_$1.$ext"
+curl -fsSL -o "$archive" "https://github.com/mqvpn/mqvpn/releases/download/$TAG/mqvpn_${VERSION}_$1.$ext"
 if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$archive"); else got=$(shasum -a 256 "$archive"); fi
 got=${got%% *}
 [ "$got" = "$want" ] || { echo "sha256 mismatch for $1: got $got, pinned $want" >&2; exit 1; }
