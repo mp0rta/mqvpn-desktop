@@ -50,6 +50,7 @@ export interface ReorderStats {
 
 export type ErrorCode =
   | 'invalid-settings'
+  | 'no-path'
   | 'service-unavailable'
   | 'service-denied'
   | 'unreachable'

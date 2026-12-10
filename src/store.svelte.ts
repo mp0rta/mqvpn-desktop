@@ -244,6 +244,7 @@ export function toggleConn() {
     // connect uses the form only once every edit is saved (mobile `HomeScreen.kt`)
     (off ? flushSettings().then((ok) => (ok ? cmd.connect() : undefined)) : cmd.disconnect()).catch((e: ApiError) => {
       if (e.code === 'invalid-settings') nav('settings');
+      if (e.code === 'no-path') nav('paths');
       errorBanner(e);
     });
     return;
