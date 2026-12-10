@@ -1,8 +1,8 @@
 <h1 align="center">mqvpn-desktop</h1>
 
 <p align="center">
-  <strong>Use Wi-Fi, cellular and Ethernet together, as one VPN connection.</strong><br>
-  The desktop app for <a href="https://github.com/mp0rta/mqvpn">mqvpn</a>: more bandwidth, and your traffic continues when one connection fails.
+  <strong>All your connections. One stronger connection.</strong><br>
+  The <a href="https://github.com/mp0rta/mqvpn">mqvpn</a> app for Linux, macOS and Windows.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 - Live throughput and per-path status, in the window and in the tray
 - Kill switch, DNS, scheduler and the other client settings
 
-Runs on Linux (Debian/Ubuntu), macOS (Apple silicon) and Windows 10/11.
+Runs on Debian/Ubuntu, macOS (Apple silicon) and Windows 10/11.
 You need your own [mqvpn server](https://github.com/mp0rta/mqvpn#server).
 
 ## Install
