@@ -471,7 +471,7 @@ interface returns, mqvpn drops the path, or the session ends.
 | Command | Args | Returns | Notes |
 |---|---|---|---|
 | `get_snapshot` | — | `Snapshot` | Called on mount / reload after subscribing (§1.2). Never fails; degraded fields are `null`. |
-| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. macOS: while the administrator prompt of §9.2 is open, the worker sends no `session.connect` and emits `backend-error` `service-unavailable` instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
+| `connect` | — | `()` | Rescans the interfaces, validates settings, generates the mqvpn config (§8) and hands it to the session worker, which sends `session.connect` (§9.5). Returns before the service answers: only `invalid-settings` or `no-path` from validation is returned as `ApiError`; the service's refusal arrives as `backend-error`, progress as `conn-state`. While the backend is not attached to the service, the worker emits `backend-error` with the link error instead. macOS: while the administrator prompt of §9.2 is open, the worker sends no `session.connect` and emits `backend-error` `service-unavailable` instead. If a session is already starting or up, the service refuses (`1015`) and nothing is shown. |
 | `disconnect` | — | `()` | The session worker sends `session.disconnect` (§9.5). Returns before the service answers; the end of the session arrives as `conn-state`. Ignored while the backend is not attached to the service. |
 | `set_path_role` | `{ ifname, role, backup? }` | `()` | Persists the desired role and, when `backup` is given, `pathBackup[ifname]`; absent leaves the flag as stored (Off keeps an interface among the backups). Applies at the next connect (below). Confirmed via `path-update`. |
 | `get_settings` | — | `AppSettings` | The only surface that includes `authKey`. Frontend must not log it. |
@@ -488,6 +488,10 @@ Rules:
 
 - `connect` with empty `serverAddr` or `authKey` →
   `ApiError{ code: 'invalid-settings' }` (frontend routes user to Settings).
+- `connect` while interfaces are listed and every one is Off →
+  `ApiError{ code: 'no-path' }` (frontend routes user to Paths). mqvpn reads an
+  empty `paths` as "the default route" (Windows refuses it), which is not what
+  the user set. With no interface listed, `connect` goes ahead.
 - Commands never wait for the service; everything it does is
   event-driven.
 
@@ -577,12 +581,12 @@ the backend never synthesizes a phase it cannot observe.
 "Server unreachable — retrying in Ns" (from `reconnect-pending`), per the
 handoff README §Interactions.
 
-**Kill-switch caveat (v0.15.1):** the engine removes its kill-switch rules on
-entering RECONNECTING and re-installs them only once the tunnel is back up.
-Traffic can leak during the reconnect window even with "Kill switch" ON. The
-GUI must not claim otherwise; leak-free reconnect is filed as an upstream ask
-(companion §12.3). Until it lands, the Settings caption stays as designed but
-the reconnect banner copy must not say traffic is blocked.
+**Kill-switch caveat (Windows, through v0.23.0-beta1):** on Windows the engine
+removes its kill-switch rules on entering RECONNECTING and re-installs them
+only once the tunnel is back up, so traffic can leak during the reconnect
+window even with "Kill switch" ON (fix: mqvpn#601). Linux and macOS keep the
+block while reconnecting. Until the Windows fix is in the pinned engine, the
+reconnect banner copy must not say traffic is blocked.
 
 ## 7. Error model
 
@@ -600,6 +604,7 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 | code | mqvpn source | message (EN, current) |
 |---|---|---|
 | `invalid-settings` | (pre-flight); `session.connect` error `1002` | "Server address and access key are required." |
+| `no-path` | (pre-flight) | "Turn on at least one connection type" |
 | `service-unavailable` | socket not found or refused; a hello without `instance_id` or the `session` capability; an error reply to `system.hello`, `events.list` or `events.subscribe` | "The mqvpn service isn't running." |
 | `service-denied` | socket permission denied (the user is not in group `mqvpn`; macOS: the account is not an administrator) | "You don't have permission to use the mqvpn service. If you were just added to the mqvpn group, sign out and back in."; macOS: "Only administrator accounts can use mqvpn on this Mac." |
 | `unreachable` | session `last_error.code` `1004`, `1005`, `1012` | "Can't reach the server. Check the address and your connection." |

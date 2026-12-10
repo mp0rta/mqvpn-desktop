@@ -207,6 +207,10 @@ impl Core {
         if self.settings.server_addr.is_empty() || key_empty {
             return Err(ApiError::new(ErrorCode::InvalidSettings, None));
         }
+        // an empty `paths` means "the default route" to mqvpn (Windows refuses it): not what every row Off asks for
+        if !self.interfaces.is_empty() && self.interfaces.iter().all(|i| role_of(&self.settings, i) == PathRole::Off) {
+            return Err(ApiError::new(ErrorCode::NoPath, None));
+        }
         Ok(())
     }
 
@@ -757,6 +761,15 @@ mod tests {
         c.settings.auth_key = Some("k".into());
         c.settings.server_addr = String::new();
         assert_eq!(c.check_connect().unwrap_err().code, ErrorCode::InvalidSettings);
+    }
+    #[test] fn check_connect_refuses_every_interface_off() {
+        let mut c = core();
+        c.settings.path_roles.insert("enp4s0".into(), PathRole::Off);
+        assert_eq!(c.check_connect(), Ok(()));
+        c.settings.path_roles.insert("enp5s0".into(), PathRole::Off);
+        assert_eq!(c.check_connect().unwrap_err().code, ErrorCode::NoPath);
+        c.on_interfaces(vec![]);
+        assert_eq!(c.check_connect(), Ok(()), "nothing listed: mqvpn takes the default route");
     }
     #[test] fn interfaces_change_emits_once() {
         let mut c = core();

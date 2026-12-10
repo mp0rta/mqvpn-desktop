@@ -251,6 +251,7 @@ pub struct ReconnectPayload {
 #[serde(rename_all = "kebab-case")]
 pub enum ErrorCode {
     InvalidSettings,
+    NoPath,
     ServiceUnavailable,
     ServiceDenied,
     Unreachable,
@@ -275,6 +276,7 @@ impl ApiError {
         use ErrorCode::*;
         let message = match code {
             InvalidSettings => "Server address and access key are required.",
+            NoPath => "Turn on at least one connection type",
             ServiceUnavailable => "The mqvpn service isn't running.",
             ServiceDenied => denied_message(crate::service::MACOS),
             Unreachable => "Can't reach the server. Check the address and your connection.",
