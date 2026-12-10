@@ -6,7 +6,7 @@ You also need an mqvpn server; see the
 ## Linux (Debian/Ubuntu)
 
 Download the deb (amd64) from the
-[latest release](https://github.com/mp0rta/mqvpn-desktop/releases/latest), or
+[latest release](https://github.com/mqvpn/mqvpn-desktop/releases/latest), or
 [build it](DEVELOPING.md#build). Download the `mqvpn` deb (0.22.0 or later)
 from the [mqvpn releases](https://github.com/mp0rta/mqvpn/releases/latest),
 and install both:
