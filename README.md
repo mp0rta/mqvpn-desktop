@@ -26,7 +26,7 @@ You need your own [mqvpn server](https://github.com/mp0rta/mqvpn#server).
 ## Install
 
 Download the installer for your system from the
-[latest release](https://github.com/mp0rta/mqvpn-desktop/releases/latest).
+[latest release](https://github.com/mqvpn/mqvpn-desktop/releases/latest).
 
 - **Linux** (amd64): install the deb together with the `mqvpn` deb (0.22.0 or
   later) from the
