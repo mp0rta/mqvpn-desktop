@@ -75,8 +75,23 @@ list is in `applyDevPreset` in `src/store.svelte.ts`.
 
 ## macOS and Windows
 
-Not yet verified on hardware: the macOS and Windows builds are only built and
-unit-tested on CI.
+Checked on hardware, on a few machines only:
+
+- **Windows** (10 and 11, x64): install and service, group access after
+  signing in again, connect with a pasted link, two paths (Wi-Fi and USB
+  tether, adapter names in Japanese), routes, DNS, IPv6, failover on unplug,
+  path re-add, automatic reconnect, reorder, TCP boost, disconnect cleanup.
+  With engine 0.23.0: the kill switch blocks traffic while the engine
+  reconnects. Not checked: arm64, the tray menu, leftovers after Quit, a
+  session with one path that drops and returns, a move to another network
+  while reconnecting, IPv6-only networks.
+- **macOS** (26, Apple silicon): service, connect, routes, DNS, kill switch
+  rules (kept across a reconnect after sleep), two paths (Wi-Fi and USB
+  tether), failover and re-add, disconnect cleanup, Quit. Not checked: a
+  first install of the service, IPv6 (the network had none), whether packets
+  are dropped while reconnecting.
+
+Reorder needs the server on the same engine release as the client.
 
 Unlike the deb, these bundles carry the mqvpn engine themselves (the version
 pinned in `scripts/engine-pin`). The `bundle` job of `.github/workflows/build.yml`
