@@ -5,10 +5,11 @@ You also need an mqvpn server; see the
 
 ## Linux (Debian/Ubuntu)
 
-There are no prebuilt packages yet. [Build the deb](DEVELOPING.md#build), download the
-`mqvpn` deb (0.22.0 or later) from the
-[mqvpn releases](https://github.com/mp0rta/mqvpn/releases/latest), and install
-both:
+Download the deb (amd64) from the
+[latest release](https://github.com/mp0rta/mqvpn-desktop/releases/latest), or
+[build it](DEVELOPING.md#build). Download the `mqvpn` deb (0.22.0 or later)
+from the [mqvpn releases](https://github.com/mp0rta/mqvpn/releases/latest),
+and install both:
 
 ```sh
 sudo apt install ./mqvpn_<version>_amd64.deb ./mqvpn-desktop_<version>_amd64.deb
