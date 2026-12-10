@@ -110,7 +110,7 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-/// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§5).
+/// The worker thread: owns the transport and feeds `Worker::step`; also scans interfaces (§9.1).
 /// The core lock is held only for a `Core` call and its emit, never across I/O or the scan.
 /// `first_status(idle, running_version)`: `Step::first_idle` with the hello's `endpoint_version`.
 /// `refusal`: Some drops a `Connect` and emits that error instead.

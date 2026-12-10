@@ -11,7 +11,7 @@ Windows service `mqvpn`), from mqvpn 0.22.0 or later: its `system.hello`
 result carries `instance_id`, and it knows the keys for the Backup split,
 reorder, TCP boost, PMTUD and redundant ports (an older service ignores those
 keys silently). Where the GUI needs something mqvpn does not provide, the
-item is marked **[GAP]**.
+item is marked **[GAP-1]** (§8).
 
 ---
 
@@ -215,7 +215,7 @@ interface returns, mqvpn drops the path, or the session ends.
 `set_path_role` behavior: the role is persisted and reflected in
 `path-update`; **membership** (`off` ⇄ `use`) and a change of the backup
 flag apply at next connect; the engine's traffic placement is unchanged until then. The UI renders the
-desired role (see §11 approximation note). CMP 1.0 has no method to change a
+desired role (§11). CMP 1.0 has no method to change a
 path's role live.
 
 Rules:
@@ -350,7 +350,7 @@ backend-owned copy (informative — copy tweaks are not contract changes):
 
 `conn: 'error'` means only that the service cannot be reached: its error is
 always `service-unavailable`, `service-denied` or `ipc-lost`. A session that
-ends by itself is `off` with an error (§9.4), as before.
+ends by itself is `off` with an error (§9.4).
 
 Every CMP error code maps to exactly one code (default `engine`), so new
 service errors cannot break the mapping. `detail` carries the CMP error
@@ -389,7 +389,7 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `redundant` | `false` | `redundant: true\|false` (always emitted) — duplicates upload UDP packets on every path (TCP and downloads unchanged; up to N× data; only the `redundantPorts` when set). The GUI's mode radio: Throughput = `{wlb, false}`, Low latency = `{minrtt, false}`, Redundant = `{minrtt, true}`, Backup = `{failover, false}`. |
 | — (follows `redundant`) | — | `cc: "bbr"` when `redundant`, else `"bbr2"` (mqvpn's default) — mqvpn recommends `bbr` with redundant mode: `bbr2` slows a path after random losses, which can leave it too slow for its full copy. Covers what the client sends; the server keeps its own for downloads. |
 | `redundantPorts` | `""` | `redundant_ports: "4200,9000"` (the distinct ports, joined with `,`), present iff `redundant` and the list is non-empty. `save_settings` refuses an invalid list while `redundant` is on: `detail` "redundantPorts: Enter ports as a comma-separated list (1-65535)". An invalid stored list (a hand-edited file) is sent as its trimmed text, so the engine refuses the config rather than duplicating all UDP |
-| `pathRoles`, `pathBackup` | `use` for every kind; backup = cellular | Backup split (`scheduler: failover`, `redundant: false`): `paths` = the `use` members that are not backups, `backup_paths` = those that are (present iff non-empty). Any other split: `paths` = every `use` member. The engine keeps 8 names, `paths` first (`MQVPN_MAX_PATHS`), under every split: of P primaries and B backups (B = 0 outside Backup) the backend keeps p = 0 if P = 0, else min(P, max(1, 8 − min(B, 8))) primaries and min(B, 8 − p) backups, the first of each. Spec `docs/superpowers/specs/2026-12-07-mobile-parity-design.md` "Split choice and Backup" |
+| `pathRoles`, `pathBackup` | `use` for every kind; backup = cellular | Backup split (`scheduler: failover`, `redundant: false`): `paths` = the `use` members that are not backups, `backup_paths` = those that are (present iff non-empty). Any other split: `paths` = every `use` member. The engine keeps 8 names, `paths` first (`MQVPN_MAX_PATHS`), under every split: of P primaries and B backups (B = 0 outside Backup) the backend keeps p = 0 if P = 0, else min(P, max(1, 8 − min(B, 8))) primaries and min(B, 8 − p) backups, the first of each. |
 | `reorderEnabled`, `reorderProfile`, `reorderPorts` | `false`, `cellular_bond`, `"443"` | iff `reorderEnabled`: `reorder: {"enabled": true}` and `reorder_rules: [{"proto":"udp","port":P,"profile":PROFILE}, …]` for the first 16 distinct valid ports. `save_settings` refuses no valid port while on: `detail` "reorderPorts: Enter at least one valid port" |
 | `hybridEnabled`, `hybridTcpMode` | `false`, `auto` | iff `hybridEnabled`: `hybrid: {"enabled": true, "tcp": MODE}` |
 | `pmtud` | `false` | `pmtud: true` iff on |
@@ -545,8 +545,8 @@ generation is ignored whole. Nothing else resets session data: not a
 arrives first.
 
 From each view the core emits only what changed (§5): `conn-state`,
-`path-update`, `reconnect-pending`, `server-scheduler`, `redundant`, and
-`backend-error` for a failure delivered while `off` (§9.4). Path
+`path-update`, `reconnect-pending`, `server-scheduler`, `negotiated`,
+`redundant`, and `backend-error` for a failure delivered while `off` (§9.4). Path
 statuses are shown while the session is live; `wasActive` is set only from
 `connected` views (while reconnecting, mqvpn's paths describe the last
 connection) and cleared when the path disappears. `server-scheduler` is
@@ -696,7 +696,7 @@ the requests until the next attach; any other error, such as 1000
 | "Server key pinned" + "Remove" (Settings → Server, Setup) | `settings.serverPin` non-empty: replaces the "Trust self-signed certificate" row; "Remove" saves `serverPin: ""` |
 | Server footer | `settings.serverAddr` |
 | Setup step 3 interface list | `Snapshot.interfaces` + `path-update` |
-| "mqvpn 0.5.0 · MASQUE…" fine print | `Snapshot.backend.mqvpnVersion` + `backend-info` |
+| "mqvpn <version> · MASQUE…" fine print | `Snapshot.backend.mqvpnVersion` + `backend-info` |
 | Demo: simulate a Wi‑Fi drop (dev builds) | frontend-only: dev builds keep a simulated store; not a backend API (an unprivileged backend cannot induce a real drop) |
 
 ## 11. Path presentation mapping (normative)
