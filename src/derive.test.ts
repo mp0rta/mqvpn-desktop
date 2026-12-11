@@ -185,7 +185,7 @@ test('conn-state: leaving reconnecting, on or error drops the banner; staying or
 const up = (p: Path): Path => ({ ...p, status: 'active', wasActive: true });
 const defaults = (): Settings => ({
   serverAddr: '', tlsServerName: '', authKey: '', insecure: false, killSwitch: true, autoReconnect: true, dnsOn: true, dns: '1.1.1.1',
-  scheduler: 'wlb', redundant: false, ipv6: true, traySpeed: true, redundantPorts: '', reorderEnabled: false, reorderProfile: 'cellular_bond',
+  scheduler: 'wlb', redundant: false, traySpeed: true, redundantPorts: '', reorderEnabled: false, reorderProfile: 'cellular_bond',
   reorderPorts: '443', hybridEnabled: false, hybridTcpMode: 'auto', pmtud: false, serverPin: '',
 });
 test('split choice', () => {

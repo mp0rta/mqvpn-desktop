@@ -10,8 +10,7 @@ mqvpn `docs/client-mgmt-api.md`) served by the resident service (Linux unit
 Windows service `mqvpn`), from mqvpn 0.22.0 or later: its `system.hello`
 result carries `instance_id`, and it knows the keys for the Backup split,
 reorder, TCP boost, PMTUD and redundant ports (an older service ignores those
-keys silently). Where the GUI needs something mqvpn does not provide, the
-item is marked **[GAP-1]** (§8).
+keys silently).
 
 ---
 
@@ -135,7 +134,6 @@ export interface AppSettings {
   hybridEnabled: boolean;    // TCP boost (default false)
   hybridTcpMode: 'auto' | 'stream' | 'raw'; // default 'auto'
   pmtud: boolean;            // default false
-  ipv6: boolean;             // [GAP-1]: stored, not applied (§8)
   pathRoles: Record<string, PathRole>; // ifname → role
   pathBackup: Record<string, boolean>; // ifname → backup; absent = kind == 'cellular'
   traySpeed: boolean;        // ↓↑ Mbps beside the tray icon (default true)
@@ -395,7 +393,6 @@ Importing an existing `/etc/mqvpn/client.conf` is a later feature.
 | `pmtud` | `false` | `pmtud: true` iff on |
 | — | — | `mode: "client"`, `tun_name: "mqvpn-desktop"`, `log_level: "info"` (fixed; the TUN name is not mqvpn's default `mqvpn0`, which `mqvpn-client@` units use: the two cannot both run with the same name) |
 | `traySpeed` | `true` | — (the backend's tray reads it; changeable while connected) |
-| `ipv6` | `true` | — until [GAP-1] lands; persisted but inert |
 
 \* The default is `false` (secure by default); the setup assistant has a
 toggle for it.
@@ -404,9 +401,6 @@ All fields apply at next connect. `role: 'off'` paths are excluded from the
 generated `paths` array. Within `paths` and within `backup_paths`, interfaces
 that are up come first: the engine starts on the first name and waits 5 s on a
 dead one before it moves on.
-
-**[GAP-1] `ipv6`**: mqvpn's client has no setting that turns IPv6 in the
-tunnel on or off, so the value is stored and not applied.
 
 ## 9. Backend ⇄ mqvpn service
 

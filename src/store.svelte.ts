@@ -31,7 +31,6 @@ const DEFAULT_SETTINGS: Settings = {
   dns: '1.1.1.1',
   scheduler: 'wlb',
   redundant: false,
-  ipv6: true,
   traySpeed: true,
   redundantPorts: '',
   reorderEnabled: false,

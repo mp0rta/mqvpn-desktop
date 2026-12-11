@@ -325,9 +325,8 @@
           'For networks that drop large packets. The server must have PMTUD on too.',
           s.pmtud,
           () => setSettings({ pmtud: !s.pmtud }),
-          false,
+          true,
         )}
-        {@render toggleRow('IPv6 inside the tunnel', null, s.ipv6, () => setSettings({ ipv6: !s.ipv6 }), true)}
       </div>
     {/if}
   </div>
